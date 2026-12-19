@@ -217,8 +217,8 @@ float hblend(float ha, float hb, float w) {
     diffuseColor.rgb = alb;
     if (uTable > 0.0) {
       float lum = dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11));
-      vec3 parch = vec3(0.80, 0.70, 0.50) * (0.55 + 1.6 * lum);
-      vec3 tc = mix(parch, diffuseColor.rgb * vec3(1.05, 0.95, 0.7), 0.3);
+      vec3 parch = vec3(0.80, 0.70, 0.50) * (0.88 + 0.45 * lum); // mostly flat parchment; terrain only hints through
+      vec3 tc = mix(parch, diffuseColor.rgb * vec3(1.05, 0.95, 0.7), 0.12);
       float hc = vWP.y / 2.5;
       float line = 1.0 - min(abs(fract(hc + 0.5) - 0.5) / max(fwidth(hc), 1e-4), 1.0);
       tc = mix(tc, vec3(0.36, 0.25, 0.14), line * 0.45);
