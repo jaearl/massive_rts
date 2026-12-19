@@ -90,6 +90,7 @@ export class OneWorldScene extends RealisticScene {
   declare private roadMat: THREE.MeshStandardMaterial;
   declare private roadW: { value: number };
   declare private ownSeen: number;
+  declare private ownRow: number;
   readonly ribbons: Ribbons;
   private world: OneWorld;
 
@@ -270,11 +271,12 @@ export class OneWorldScene extends RealisticScene {
     this.rings = [];
   }
 
-  /** Recolour towns and the map wash after a town changes hands. */
-  private paintOwners() {
-    this.ownSeen = this.world.ownership;
+  /** Repaint some rows of the map's colour wash after a town changes hands (all at once would drop frames). */
+  private paintOwners(rows = OWN_N) {
+    if (this.ownSeen !== this.world.ownership) { this.ownSeen = this.world.ownership; this.ownRow = 0; }
+    const from = this.ownRow, to = this.ownRow = Math.min(OWN_N, from + rows);
     const towns = this.world.towns, d = this.ownTex.image.data as Uint8Array;
-    for (let j = 0; j < OWN_N; j++) for (let i = 0; i < OWN_N; i++) {
+    for (let j = from; j < to; j++) for (let i = 0; i < OWN_N; i++) {
       const x = -HALF + (i + 0.5) / OWN_N * HALF * 2, z = -HALF + (j + 0.5) / OWN_N * HALF * 2;
       let a = Infinity, ta = NEUTRAL, other = Infinity;
       for (const t of towns) { const e = Math.hypot(t.x - x, t.z - z); if (e < a) { a = e; ta = t.owner; } }
@@ -284,7 +286,7 @@ export class OneWorldScene extends RealisticScene {
       d[o] = c[0] * 255; d[o + 1] = c[1] * 255; d[o + 2] = c[2] * 255;
       d[o + 3] = 255 * (ta === NEUTRAL ? 0 : 0.34 + 0.3 * edge) * smooth(0, 34, other - a) * smooth(820, 480, a);
     }
-    this.ownTex.needsUpdate = true;
+    if (to === OWN_N) this.ownTex.needsUpdate = true;
   }
 
   render(alpha: number, dt: number, cam: CamInfo) {
@@ -292,7 +294,7 @@ export class OneWorldScene extends RealisticScene {
     c.near = Math.max(1, Math.min(60, far * 0.03)); c.far = 2400 + far * 2.2;
     c.updateProjectionMatrix();
     this.roadW.value = this.fx.table * Math.max(0, far * 0.0024 - 2);
-    if (this.ownSeen !== this.world.ownership) this.paintOwners();
+    if (this.ownSeen !== this.world.ownership || this.ownRow < OWN_N) this.paintOwners(8);
     const col = this.tmpC;
     for (const { mesh, town } of this.townBlds) {
       const a = mesh.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute;

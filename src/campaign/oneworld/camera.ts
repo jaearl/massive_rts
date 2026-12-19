@@ -1,6 +1,7 @@
 // One camera from a soldier's shoulder to the whole realm: smooth wheel zoom towards the cursor, a tilt that turns
 // to map view with height, and flights to places the news mentions.
 import type * as THREE from 'three';
+import { HALF } from '../../core/config';
 import { RTSCamera } from '../../ui/camera';
 
 export class WorldCamera extends RTSCamera {
@@ -56,6 +57,9 @@ export class WorldCamera extends RTSCamera {
         this.x = this.hold.x + (this.x - this.hold.x) * r; this.z = this.hold.z + (this.z - this.hold.z) * r;
       }
     }
+    // the whole realm is in sight from the top: drift to its middle instead of showing empty table
+    const room = HALF * Math.min(1, Math.max(0, (this.maxDist * 0.95 - this.dist) / (this.maxDist * 0.6)));
+    this.x = Math.max(-room, Math.min(room, this.x)); this.z = Math.max(-room, Math.min(room, this.z));
     // look down more steeply from high up
     const own = this.pitch, t = Math.min(1, Math.max(0, (this.dist - 450) / 1300));
     this.pitch = own + (1.42 - own) * t * t * (3 - 2 * t) * (own < 1.42 ? 1 : 0);
