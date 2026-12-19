@@ -1,0 +1,371 @@
+// Everything in HTML around the map and the battlefield: clock, panels, labels, alerts, battle list, realm inset, help.
+import { UNIT_ICONS, UNIT_NAMES } from '../../core/config';
+import { el } from '../../ui/hud';
+import { BAT_SIZE } from './battle';
+import type { App } from './app';
+import { ARMY_COST, Army, BAT_COST, BattleSite, CampaignEvent, MAX_BATS, MAX_TOWERS, TOWER_COST, Town } from './campaign';
+import { BLUE, FACTION_NAMES, NEUTRAL, RED, RH, RW } from './map';
+
+const num = (n: number) => Math.round(n).toLocaleString('en');
+const cls = (f: number) => (f === BLUE ? 'blue' : f === RED ? 'redf' : 'grey');
+const setText = (e: HTMLElement, s: string) => { if (e.textContent !== s) e.textContent = s; };
+const setHtml = (e: HTMLElement & { _h?: string }, s: string) => { if (e._h !== s) { e._h = s; e.innerHTML = s; } };
+
+export class RealmUI {
+  readonly bottom: HTMLElement;
+  /** The help or the end screen is open. */
+  modal = true;
+  private root: HTMLElement; private day: HTMLElement; private gold: HTMLElement; private towns: HTMLElement; private clock: HTMLElement; private pause: HTMLElement;
+  private panel: HTMLElement; private list: HTMLElement; private toasts: HTMLElement; private hintEl: HTMLElement; private labels: HTMLElement;
+  private bar: HTMLElement; private inset: HTMLCanvasElement; private insetBox: HTMLElement; private insetBg: HTMLCanvasElement;
+  private help: HTMLElement; private startBtn: HTMLButtonElement; private result: HTMLElement; private arrow: HTMLElement; private dbg: HTMLElement;
+  private townL: HTMLElement[]; private armyL = new Map<number, HTMLElement>(); private swords = new Map<number, HTMLElement>(); private rows = new Map<number, HTMLElement>();
+  private hintT = 0; private slow = 0; private needle: HTMLElement | null = null; private hands: HTMLElement[] = []; private ang = [0, 0];
+  private big: HTMLElement; private small: HTMLElement; private brakeEl: HTMLElement; private ended = false;
+
+  constructor(private app: App) {
+    const P = app.policy;
+    const r = this.root = el('div', 'realm ' + P.id, document.body);
+    this.labels = el('div', 'rlabels', r);
+    const top = el('div', 'rtop', r);
+    this.day = el('span', 'rday', top);
+    this.clock = el('div', 'rclock', top);
+    if (P.id === 'twoclocks') {
+      for (const n of ['Realm', 'Battle']) { const d = el('div', 'dial', this.clock); this.hands.push(el('i', '', d)); el('b', '', d, n); }
+    }
+    const tx = el('div', 'rrate', this.clock);
+    this.big = el('b', '', tx); this.small = el('span', '', tx);
+    this.gold = el('span', 'rgold', top); this.towns = el('span', 'rtowns', top);
+    this.pause = el('button', '', top, 'Pause <kbd>P</kbd>');
+    this.pause.onclick = () => { app.paused = !app.paused; };
+    el('button', '', top, 'Help').onclick = () => this.openHelp();
+    if (P.id === 'timelens') {
+      // the lens: a scale beside the map that moves with the zoom
+      const s = el('div', 'lens', r);
+      for (const [p, t] of [[1, 'days'], [0.72, 'hours'], [0.36, 'minutes'], [0, 'real time']] as [number, string][]) { const m = el('span', '', s, t); m.style.bottom = `${p * 100}%`; }
+      this.needle = el('i', '', s);
+    }
+    this.brakeEl = el('div', 'brake hidden', r);
+    this.toasts = el('div', 'log', r);
+    this.list = el('div', 'rbattles', r);
+    this.panel = el('div', 'panel rpanel hidden', r);
+    this.hintEl = el('div', 'rhint', r);
+    this.arrow = el('div', 'rarrow hidden', r, '➤');
+    // battle view
+    this.bar = el('div', 'bbar hidden', r);
+    this.bottom = el('div', 'bottombar rbottom hidden', r);
+    this.insetBox = el('div', 'panel rinset hidden', r);
+    el('div', 'panel-title', this.insetBox, 'The realm');
+    this.inset = el('canvas', '', this.insetBox); this.inset.width = 250; this.inset.height = 175;
+    this.inset.title = 'Click to go there';
+    this.inset.onclick = (e) => { const b = this.inset.getBoundingClientRect(); app.leave({ x: ((e.clientX - b.left) / b.width) * RW, z: ((e.clientY - b.top) / b.height) * RH }); };
+    this.insetBg = this.drawInsetBg();
+    this.result = el('div', 'panel rresult hidden', r);
+    this.dbg = el('div', 'rdbg', r);
+    this.townL = app.campaign.towns.map((t) => el('div', 'tl', this.labels, `<b>${t.name}</b><span></span>`));
+
+    this.help = el('div', 'rhelp', document.body);
+    const box = el('div', 'panel', this.help);
+    box.innerHTML = `<h1>${P.title}</h1>
+      <p class="rrule">${P.rule}</p>
+      <div class="cols"><div><h2>The war</h2>
+      <p>You are <b class="blue">House Merrow</b>. Take <b class="redf">Korvath</b>, the seat of House Tarrock in the north-east, before they take Merrowgate. Towns pay gold and give recruits.</p>
+      <p>Two armies are ready. <b>Send one to Fernby or Oxenholt</b> and your first battle is half a minute away.</p>${P.tips.map((t) => `<p>${t}</p>`).join('')}</div>
+      <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it</li><li><b>Scroll in on crossed swords</b> to go down to the battle; scroll out to come back (or <kbd>B</kbd> / <kbd>M</kbd>)</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>P</kbd> pause</li></ul>
+      <h2>In battle</h2><ul><li><b>Drag a box</b> or click to select battalions, <kbd>Space</kbd> = all</li><li><b>Right-click</b> to move, <b>right-drag</b> a line to set the front; hold <kbd>Ctrl</kbd> to attack on the way</li><li><kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> stance: aggressive, hold, skirmish</li></ul></div></div>`;
+    this.startBtn = el('button', 'go', box, 'Mustering the armies…') as HTMLButtonElement;
+    this.startBtn.disabled = true;
+    this.startBtn.onclick = () => this.closeHelp();
+  }
+
+  ready() { this.startBtn.disabled = false; this.startBtn.textContent = 'Begin'; }
+  openHelp() { this.modal = true; this.app.paused = true; this.startBtn.textContent = 'Back to the war'; this.help.classList.remove('hidden'); }
+  closeHelp() { if (this.startBtn.disabled) return; this.modal = false; this.help.classList.add('hidden'); this.app.paused = false; }
+
+  hint(s: string) { setText(this.hintEl, s); this.hintEl.classList.add('on'); this.hintT = 4.5; }
+
+  event(e: CampaignEvent) {
+    const a = this.app, s = a.campaign.site(e.battle);
+    if (e.kind === 'victory') { this.end(e.good, e.text); return; }
+    if (e.battle >= 0 && a.watch?.id === e.battle && e.kind === 'info') this.hint(e.text);
+    if (e.kind === 'info' && !(s?.player) && e.battle >= 0) return; // other people's wars stay on the map
+    const t = el('div', `ev ${e.kind} ${e.good ? 'good' : 'bad'}`, this.toasts, `<span>${e.text}</span>`);
+    const go = el('button', '', t, e.kind === 'battle' ? 'Command' : 'Go');
+    go.onclick = () => { const st = a.campaign.site(e.battle); if (st) a.enter(st); else a.focus(e.x, e.z, 0.6); t.remove(); };
+    setTimeout(() => t.remove(), e.big ? 14000 : 8000);
+    while (this.toasts.children.length > 5) this.toasts.firstChild!.remove();
+    if (e.kind === 'result' && a.watch?.battle.over) {
+      const R = a.watch.report!;
+      this.result.innerHTML = `<h1 class="${R.won ? 'blue' : 'redf'}">${R.won ? 'Victory' : 'Defeat'}</h1><p>${R.title}</p><p>${R.text}</p>`;
+      el('button', 'go', this.result, 'Back to the realm <kbd>M</kbd>').onclick = () => a.leave();
+      this.result.classList.remove('hidden');
+    }
+  }
+
+  private end(won: boolean, text: string) {
+    if (this.ended) return;
+    this.ended = true;
+    const w = el('div', 'rhelp', document.body), b = el('div', 'panel', w, `<h1>${won ? 'The realm is yours' : 'The war is lost'}</h1><p>${text}</p><p>Day ${Math.floor(this.app.campaign.day) + 1} · ${this.app.campaign.fought} battles</p>`);
+    el('button', 'go', b, 'Play again').onclick = () => { const q = new URLSearchParams(location.search); q.set('seed', String(1 + Math.floor(Math.random() * 999))); location.search = q.toString(); };
+    el('button', '', b, 'Look around').onclick = () => w.remove();
+  }
+
+  /** Switch what is shown between map and battle. */
+  mode() {
+    const a = this.app, inB = a.mode === 'battle', tr = a.busy;
+    this.labels.classList.toggle('hidden', inB || tr);
+    this.panel.classList.toggle('away', inB || tr);
+    for (const e of [this.bar, this.bottom, this.insetBox]) e.classList.toggle('hidden', !inB || tr);
+    this.root.classList.toggle('inbattle', inB);
+    if (!inB || !a.watch?.battle.over) this.result.classList.add('hidden');
+    if (inB && a.watch) this.battleBar(a.watch);
+    if (!tr) this.selection();
+  }
+
+  // ------------------------------------------------------------------ battle bar
+
+  private cap!: HTMLElement; private str!: HTMLElement[]; private bmsg!: HTMLElement;
+  private orders: HTMLElement[] = [];
+  private battleBar(s: BattleSite) {
+    const a = this.app, my = s.sideOf(BLUE), b = this.bar;
+    b.innerHTML = '';
+    el('div', 'btitle', b, `<b>${s.title}</b> <span>${s.battle.ground}</span>`);
+    const row = el('div', 'bstr', b);
+    this.str = [el('div', cls(s.factions[0]), row), el('div', cls(s.factions[1]), row)];
+    this.bmsg = el('div', 'bmsg', b);
+    const btn = el('div', 'bbtn', b);
+    this.cap = el('button', '', btn);
+    this.cap.onclick = () => a.captain(!a.captain());
+    const ret = el('button', '', btn, 'Retreat');
+    ret.onclick = () => { if (ret.dataset.sure) { a.retreat(); ret.remove(); } else { ret.dataset.sure = '1'; ret.textContent = 'Sure? Retreat'; setTimeout(() => { delete ret.dataset.sure; ret.textContent = 'Retreat'; }, 3000); } };
+    if (my < 0) { this.cap.remove(); ret.remove(); }
+    if (my >= 0) this.orders = [this.cap, ret];
+    el('button', '', btn, 'To the map <kbd>M</kbd>').onclick = () => a.leave();
+  }
+
+  // ------------------------------------------------------------------ selection panel
+
+  selection() {
+    const a = this.app, p = this.panel, c = a.campaign;
+    const o = a.selArmy ?? a.selTown;
+    p.classList.toggle('hidden', !o);
+    if (!o) return;
+    p.innerHTML = '';
+    if (o instanceof Army) {
+      el('div', `pname ${cls(o.faction)}`, p, o.name);
+      el('div', 'muted pline', p); el('div', 'comp', p);
+      if (o.faction !== BLUE) return;
+      el('div', 'panel-title', p, 'Hire a battalion');
+      const h = el('div', 'hire', p);
+      UNIT_NAMES.forEach((n, ty) => {
+        const b = el('button', '', h, `<i>${UNIT_ICONS[ty]}</i>${n}<em>${BAT_COST[ty]} g</em>`);
+        b.onclick = () => { if (!c.hire(o, ty)) this.hint(`Cannot hire: ${c.hireBlocker(o, ty)}.`); this.fill(); };
+      });
+      el('div', 'muted small hwhy', p);
+      const r = el('div', 'prow', p);
+      el('button', '', r, 'Halt <kbd>H</kbd>').onclick = () => c.halt(o);
+      const m = el('button', 'merge', r, 'Join armies');
+      m.onclick = () => { const b = this.partner(o); if (b && c.merge(o, b)) { this.fill(); this.hint(`${b.name}'s men join ${o.name}.`); } };
+      el('button', '', r, 'Zoom to').onclick = () => a.focus(o.x, o.z, 0.82);
+    } else {
+      el('div', `pname ${cls(o.owner)}`, p, o.name);
+      el('div', 'muted pline', p, o.def.about);
+      el('div', 'comp', p);
+      if (o.owner === BLUE) {
+        el('div', 'panel-title', p, 'Orders for the town');
+        const f = el('div', 'prow focus', p);
+        for (const [k, t, tip] of [['taxes', 'Collect taxes', 'twice the gold'], ['levies', 'Call up levies', 'recruits come 2.5× as fast, half the gold']] as const) {
+          const b = el('button', k, f, t); b.title = tip; b.onclick = () => { o.focus = k; this.fill(); };
+        }
+        const r = el('div', 'prow', p);
+        const ra = el('button', 'raise', r, `Raise an army · ${ARMY_COST + BAT_COST[0]} g`);
+        ra.onclick = () => { const why = c.raiseBlocker(o, BLUE); if (why) { this.hint(`Cannot raise an army: ${why}.`); return; } const n = c.raiseArmy(o, BLUE)!; a.selArmy = n; a.selTown = null; this.selection(); };
+        const tw = el('button', 'tower', r, `Add a tower · ${TOWER_COST} g`);
+        tw.onclick = () => { const why = c.towerBlocker(o, BLUE); if (why) this.hint(`Cannot build: ${why}.`); else c.buildTower(o, BLUE); this.fill(); };
+      } else el('div', 'muted small', p, 'Select an army, then right-click the town to attack it.');
+    }
+    this.fill();
+  }
+
+  private partner(o: Army) { return this.app.campaign.armiesOf(BLUE).find((b) => b !== o && Math.hypot(b.x - o.x, b.z - o.z) < 26 && b.units.length + o.units.length <= MAX_BATS && !this.app.campaign.blocker(b)); }
+
+  private fill() {
+    const a = this.app, c = a.campaign, p = this.panel, o = a.selArmy ?? a.selTown;
+    if (!o || p.classList.contains('hidden')) return;
+    const Q = (s: string) => p.querySelector<HTMLElement>(s);
+    const comp = Q('.comp');
+    const units = o instanceof Army ? o.units : o.garrison;
+    if (comp) {
+      const by = [0, 0, 0, 0, 0], n = [0, 0, 0, 0, 0], st = [0, 0, 0, 0, 0];
+      for (const u of units) { by[u.type] += u.count; n[u.type]++; st[u.type] += u.rank; }
+      setHtml(comp, by.map((v, t) => (n[t] ? `<div title="${UNIT_NAMES[t]}: ${n[t]} battalions"><i>${UNIT_ICONS[t]}</i><b>${num(v)}</b><span>${n[t]}${st[t] ? ' ★' + st[t] : ''}</span><u style="width:${Math.min(100, (v / (n[t] * BAT_SIZE[t])) * 100)}%"></u></div>` : '')).join('') || '<span class="muted">No garrison</span>');
+    }
+    if (o instanceof Army) {
+      if (!o.alive) { a.selArmy = null; this.selection(); return; }
+      const g = o.goal, to = !g ? '' : g.kind === 'town' ? c.towns[g.id].name : g.kind === 'army' ? c.army(g.id)?.name ?? '' : 'the field';
+      const st = o.state === 'march' ? `marching to ${to}, ${c.eta(o).toFixed(1)} days` : o.state === 'flee' ? `falling back to ${to}` : o.state === 'battle' ? 'in battle' : c.townAt(o.x, o.z)?.owner === o.faction ? `resting at ${c.townAt(o.x, o.z)!.name}` : 'encamped';
+      setText(Q('.pline')!, `${num(o.men)} men in ${o.units.length} of ${MAX_BATS} battalions · ${st}`);
+      const hire = p.querySelectorAll<HTMLButtonElement>('.hire button');
+      const why = hire.length ? c.hireBlocker(o, 2) : null;
+      hire.forEach((b, t) => b.classList.toggle('locked', !!c.hireBlocker(o, t)));
+      const t = c.townAt(o.x, o.z);
+      if (Q('.hwhy')) setText(Q('.hwhy')!, why && !why.startsWith('needs') ? why[0].toUpperCase() + why.slice(1) + '.' : t ? `${Math.floor(t.levies)} battalions can be raised at ${t.name}.` : '');
+      Q('.merge')?.classList.toggle('hidden', !this.partner(o));
+    } else {
+      setText(Q('.pline')!, `${o.def.about}. ${o.owner === NEUTRAL ? 'Answers to nobody.' : FACTION_NAMES[o.owner] + '.'} ${num(o.men)} men, ${o.towers} of ${MAX_TOWERS} towers, ${o.income.toFixed(0)} gold a day${o.owner === BLUE ? `, ${Math.floor(o.levies)} battalions of recruits` : ''}`);
+      Q('.taxes')?.classList.toggle('active', o.focus === 'taxes'); Q('.levies')?.classList.toggle('active', o.focus === 'levies');
+      Q('.raise')?.classList.toggle('locked', !!c.raiseBlocker(o, BLUE)); Q('.tower')?.classList.toggle('locked', !!c.towerBlocker(o, BLUE));
+    }
+  }
+
+  // ------------------------------------------------------------------ every frame
+
+  update(dt: number) {
+    const a = this.app, c = a.campaign, P = a.policy, L = a.lens();
+    const d = P.describe(a.rate, L);
+    setText(this.big, a.paused ? 'paused' : d.big); setText(this.small, a.paused ? '' : d.small);
+    if (this.needle) this.needle.style.bottom = `${d.needle * 100}%`;
+    if (this.hands.length && !a.paused) {
+      this.ang[0] += a.rate.days * dt * 360; this.ang[1] += a.rate.battle * dt * 24;
+      this.hands.forEach((h, i) => { h.style.transform = `rotate(${this.ang[i] % 360}deg)`; });
+    }
+    this.brakeEl.classList.toggle('hidden', a.brake <= 0 || a.mode === 'battle');
+    if (a.brake > 0) setText(this.brakeEl, 'The lens slows: something is happening. Scroll out to go on.');
+    if (this.hintT > 0) { this.hintT -= dt; if (this.hintT <= 0) this.hintEl.classList.remove('on'); }
+    if (a.mode === 'map' && !a.busy) this.mapLabels();
+    this.offscreen();
+    this.slow -= dt;
+    if (this.slow > 0) return;
+    this.slow = 0.15;
+    setText(this.day, `Day ${Math.floor(c.day) + 1}`);
+    const inc = c.income(BLUE);
+    setText(this.gold, `${num(c.gold[BLUE])} gold (${inc >= 0 ? '+' : ''}${inc.toFixed(0)} a day)`);
+    setHtml(this.towns, `<b class="blue">${c.townsOf(BLUE).length}</b> towns <b class="redf">${c.townsOf(RED).length}</b>`);
+    this.pause.classList.toggle('active', a.paused);
+    this.fill();
+    this.battles();
+    if (a.mode === 'battle') { this.battleNow(); this.drawInset(); }
+    setText(this.dbg, location.search.includes('perf') ? `sim ${a.perf.sim.toFixed(1)} ms · frame ${a.perf.frame.toFixed(1)} ms · worst ${a.perf.worstFrame.toFixed(0)}` : '');
+  }
+
+  private battleNow() {
+    const a = this.app, s = a.watch;
+    if (!s || !this.str) return;
+    const b = s.battle, st = [b.strengthOf(0), b.strengthOf(1)], sum = st[0] + st[1] || 1;
+    this.str.forEach((e, i) => { e.style.width = `${(st[i] / sum) * 100}%`; setText(e, num(b.menOf(i))); });
+    const my = s.sideOf(BLUE), cap = my >= 0 && b.captains[my].enabled;
+    const coming = my >= 0 ? a.campaign.armiesOf(BLUE).filter((q) => q.state === 'march' && q.goal && Math.hypot(q.goal.x - s.x, q.goal.z - s.z) < 22) : [];
+    const foes = my >= 0 ? a.campaign.armiesOf(RED).filter((q) => q.state === 'march' && q.goal && s.sideOf(RED) >= 0 && Math.hypot(q.goal.x - s.x, q.goal.z - s.z) < 22) : [];
+    const line = (q: Army) => { const days = a.campaign.eta(q), sec = days / Math.max(1e-9, a.rate.days); return `${q.name} is ${days.toFixed(1)} days away${sec < 600 ? ` (about ${Math.ceil(sec)} s)` : ''}`; };
+    setHtml(this.bmsg, b.over ? 'The field is decided.' : s.hold > 0 ? 'The armies are drawing up…' : b.sides[0].routing || b.sides[1].routing ? (b.sides[Math.max(0, my)].routing ? 'We are falling back' : 'They are running!') : my < 0 ? 'You are watching someone else\'s battle' : [...coming.map((q) => `<span class="blue">${line(q)}</span>`), ...foes.map((q) => `<span class="redf">${line(q)}</span>`)].join('<br>') || (cap ? 'Your captain commands' : 'You command'));
+    if (b.over) for (const o of this.orders) o.remove();
+    if (my >= 0) { setHtml(this.cap, cap ? 'Take command' : 'Leave it to the captain'); this.cap.classList.toggle('active', cap); }
+  }
+
+  /** Every battle under way, with a button to jump to it. */
+  private battles() {
+    const a = this.app, seen = new Set<number>();
+    for (const s of a.campaign.battles) {
+      seen.add(s.id);
+      let r = this.rows.get(s.id);
+      if (!r) {
+        r = el('div', 'panel rrow', this.list, `<div class="rt"></div><div class="bstr"><div class="${cls(s.factions[0])}"></div><div class="${cls(s.factions[1])}"></div></div><div class="muted small rs"></div>`);
+        r.onclick = () => a.enter(s);
+        this.rows.set(s.id, r);
+      }
+      const b = s.battle, st = [b.strengthOf(0), b.strengthOf(1)], sum = st[0] + st[1] || 1, bars = r.querySelectorAll<HTMLElement>('.bstr div');
+      bars.forEach((e, i) => { e.style.width = `${(st[i] / sum) * 100}%`; });
+      setText(r.querySelector('.rt')!, s.title);
+      const on = a.watch === s;
+      setText(r.querySelector('.rs')!, on ? 'You are here' : !s.player ? 'Not our fight · click to watch' : s.hold > 0 ? 'Drawing up · click to command' : 'Your captain is fighting · click to command');
+      r.classList.toggle('mine', s.player); r.classList.toggle('active', on);
+    }
+    for (const [id, r] of this.rows) if (!seen.has(id)) { r.remove(); this.rows.delete(id); }
+  }
+
+  private place(e: HTMLElement, x: number, y: number, z: number) {
+    const p = this.app.map.project(x, y, z);
+    const ok = !!p && p.x > -80 && p.y > -40 && p.x < innerWidth + 80 && p.y < innerHeight + 40;
+    e.style.display = ok ? '' : 'none';
+    if (ok) e.style.transform = `translate(${p!.x.toFixed(1)}px, ${p!.y.toFixed(1)}px)`;
+  }
+
+  private mapLabels() {
+    const a = this.app, c = a.campaign, M = a.map, S = M.scale;
+    c.towns.forEach((t, i) => {
+      const e = this.townL[i];
+      const k = `tl ${cls(t.owner)} ${t.def.kind}${a.selTown === t ? ' sel' : ''}`;
+      if (e.className !== k) e.className = k;
+      setText(e.lastElementChild as HTMLElement, `${num(t.men)}${t.owner === BLUE && t.levies >= 1 ? ` · ${Math.floor(t.levies)} recruits` : ''}`);
+      this.place(e, t.x, M.h(t.x, t.z), t.z + 9 * (0.75 + S * 0.42));
+    });
+    const seen = new Set<number>();
+    for (const q of c.armies) {
+      seen.add(q.id);
+      let e = this.armyL.get(q.id);
+      if (!e) { e = el('div', '', this.labels, '<b></b><span></span>'); this.armyL.set(q.id, e); }
+      const k = `al ${cls(q.faction)}${a.selArmy === q ? ' sel' : ''}${q.state === 'flee' ? ' flee' : ''}`;
+      if (e.className !== k) e.className = k;
+      setText(e.firstElementChild as HTMLElement, q.name.split(' ')[q.faction === BLUE ? 0 : 1]);
+      const st = c.site(q.battle);
+      setText(e.lastElementChild as HTMLElement, num(st ? st.battle.menOfForce(st.armies[0].includes(q.id) ? 0 : 1, q.id) : q.men));
+      const p = M.spot(q);
+      this.place(e, p.x, M.h(p.x, p.z) + S * 10.6, p.z);
+    }
+    for (const [id, e] of this.armyL) if (!seen.has(id)) { e.remove(); this.armyL.delete(id); }
+    const sb = new Set<number>();
+    for (const s of c.battles) {
+      sb.add(s.id);
+      let e = this.swords.get(s.id);
+      if (!e) { e = el('div', 'sw', this.labels, '⚔'); e.title = s.title; e.onclick = () => a.enter(s); this.swords.set(s.id, e); }
+      e.classList.toggle('mine', s.player);
+      this.place(e, s.x, M.h(s.x, s.z) + S * 4, s.z);
+    }
+    for (const [id, e] of this.swords) if (!sb.has(id)) { e.remove(); this.swords.delete(id); }
+  }
+
+  /** Arrow at the edge of the screen towards the last alarm when it is out of sight. */
+  private offscreen() {
+    const a = this.app, g = a.map.pingAt;
+    let show = false;
+    if (g && a.mode === 'map' && g.t > 0) {
+      const p = a.map.project(g.x, 0, g.z), W = innerWidth, H = innerHeight;
+      if (p && (p.x < 20 || p.y < 50 || p.x > W - 20 || p.y > H - 20)) {
+        show = true;
+        const an = Math.atan2(p.y - H / 2, p.x - W / 2), k = Math.min((W / 2 - 60) / Math.abs(Math.cos(an) || 1e-6), (H / 2 - 90) / Math.abs(Math.sin(an) || 1e-6));
+        this.arrow.style.transform = `translate(${W / 2 + Math.cos(an) * k - 22}px, ${H / 2 + Math.sin(an) * k - 22}px) rotate(${an}rad)`;
+        this.arrow.onclick = () => a.focus(g.x, g.z);
+      }
+    }
+    this.arrow.classList.toggle('hidden', !show);
+  }
+
+  // ------------------------------------------------------------------ realm inset
+
+  private drawInsetBg() {
+    const c = document.createElement('canvas'); c.width = 250; c.height = 175;
+    const g = c.getContext('2d')!, im = g.createImageData(250, 175), R = this.app.campaign.realm;
+    for (let j = 0; j < 175; j++) for (let i = 0; i < 250; i++) {
+      const x = i * 4, z = j * 4, h = R.heightAt(x, z), f = R.forestAt(x, z), s = 1 + (h - R.heightAt(x - 4, z - 4)) * 0.035, o = (j * 250 + i) * 4;
+      let q = h < 0.35 ? [92, 124, 130] : h > 22 ? [138, 116, 92] : [196, 176, 122];
+      if (f > 0.2) q = [112, 122, 70];
+      const k = Math.min(this.app.campaign.realm.n - 1, Math.round(x / R.cell)) + Math.round(z / R.cell) * R.n;
+      if (R.road[k] < 1.6) q = [222, 200, 150];
+      if (R.river[k] < 3) q = [92, 124, 130];
+      for (let b = 0; b < 3; b++) im.data[o + b] = Math.min(255, q[b] * s);
+      im.data[o + 3] = 255;
+    }
+    g.putImageData(im, 0, 0);
+    return c;
+  }
+
+  private drawInset() {
+    const g = this.inset.getContext('2d')!, c = this.app.campaign, col = (f: number) => (f === BLUE ? '#2f62b5' : f === RED ? '#b0352c' : '#e6d9b0');
+    g.drawImage(this.insetBg, 0, 0);
+    g.lineWidth = 1; g.strokeStyle = '#20140a';
+    for (const t of c.towns) { const r = t.def.kind === 'capital' ? 5 : 3.4; g.fillStyle = col(t.owner); g.beginPath(); g.rect(t.x / 4 - r, t.z / 4 - r, r * 2, r * 2); g.fill(); g.stroke(); }
+    for (const a of c.armies) { g.fillStyle = col(a.faction); g.beginPath(); g.arc(a.x / 4, a.z / 4, 2.5 + Math.sqrt(a.men) / 22, 0, 7); g.fill(); g.stroke(); if (a.state === 'march') { g.beginPath(); g.moveTo(a.x / 4, a.z / 4); g.lineTo(a.x / 4 + a.fx * 11, a.z / 4 + a.fz * 11); g.stroke(); } }
+    g.font = '15px serif'; g.textAlign = 'center';
+    for (const s of c.battles) { const me = this.app.watch === s; g.fillStyle = me ? '#fff' : '#ffd76a'; g.strokeStyle = '#000'; g.lineWidth = 3; g.strokeText('⚔', s.x / 4, s.z / 4 - 5); g.fillText('⚔', s.x / 4, s.z / 4 - 5); if (me) { g.lineWidth = 1.5; g.strokeStyle = '#fff'; g.beginPath(); g.arc(s.x / 4, s.z / 4, 13, 0, 7); g.stroke(); } }
+  }
+}

@@ -242,9 +242,14 @@ export class Plan {
 interface PendingHit { t: number; team: number; bat: number; bld: number; dmg: number; type: number; splash: number; from: number; }
 
 export interface SimOptions {
-  popCap: number; seed?: number;
+  popCap: number;
+  seed?: number;
   /** A world without bases, villages or sites: own terrain and one team per home (two or more). */
   world?: { terrain: Terrain; homes: { x: number; z: number }[] };
+  /** Fight on this ground instead of the standard map for the seed. */
+  terrain?: Terrain;
+  /** Custom battlefield: where each team's main base stands (null = the team has none). No villages or expansion sites. */
+  bases?: ({ x: number; z: number } | null)[];
 }
 
 const MELEE_REACH = [2.2, 1.4, 1.2, 1.6, 1.2];
@@ -283,16 +288,18 @@ export class Sim {
   private villageTimer = 0;
 
   constructor(opts: SimOptions) {
-    this.terrain = opts.world?.terrain ?? new Terrain(opts.seed ?? 7);
+    this.terrain = opts.world?.terrain ?? opts.terrain ?? new Terrain(opts.seed ?? 7);
     this.random = rng((opts.seed ?? 7) * 31 + 1);
     this.popCap = opts.popCap;
     this.scale = Math.max(1, Math.min(4, opts.popCap / 5000));
     this.batMul = this.scale >= 2 ? 2 : 1;
-    this.teams = (opts.world?.homes ?? BASE_SITES).map((s, i) => new Team(i, s.x, s.z, opts.popCap));
-    this.villages = opts.world ? [] : VILLAGE_SITES.map((s) => new Village(s.x, s.z));
-    this.sites = opts.world ? [] : EXPANSION_SITES.map((s, i) => new Site(i, s.x, s.z));
+    const bases = opts.bases, custom = !!opts.world || !!bases;
+    this.teams = (opts.world?.homes ?? BASE_SITES).map((s, i) => new Team(i, (bases?.[i] ?? s).x, (bases?.[i] ?? s).z, opts.popCap));
+    this.villages = custom ? [] : VILLAGE_SITES.map((s) => new Village(s.x, s.z));
+    this.sites = custom ? [] : EXPANSION_SITES.map((s, i) => new Site(i, s.x, s.z));
     if (opts.world) return;
     for (const t of this.teams) {
+      if (bases && !bases[t.id]) continue;
       t.armsScale = this.scale;
       const base = this.addBase(t, t.baseX, t.baseZ, t.fdx, t.fdz, true, -1);
       const k = this.buildings[base.keep];
