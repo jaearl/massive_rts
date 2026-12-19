@@ -65,7 +65,7 @@ export const timeLens: TimePolicy = {
   rate(l) {
     if (l.inBattle) {
       // real time in the fight; a little quicker from high above, on the way out
-      const battle = 1 + 3 * smooth(300, 430, l.dist);
+      const battle = 1 + 3 * smooth(365, 440, l.dist);
       return { days: REAL * battle, battle };
     }
     const k = Math.pow(l.zoom, 1.5);

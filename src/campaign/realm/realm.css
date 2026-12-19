@@ -24,7 +24,7 @@
 .dial { width: 34px; height: 34px; border: 2px solid var(--gold); border-radius: 50%; position: relative; background: #17110b; margin-bottom: 9px; }
 .dial i { position: absolute; left: 14px; top: 3px; width: 2px; height: 13px; background: #fff2cf; transform-origin: 50% 100%; }
 .dial b { position: absolute; top: 33px; left: 50%; transform: translateX(-50%); font-size: 9px; font-weight: 400; color: var(--muted); }
-.lens { position: absolute; left: 20px; top: 26%; height: 36%; width: 4px; border-radius: 2px; background: linear-gradient(#f3c96b, #8a6a3a 60%, #6f93a8); box-shadow: 0 0 0 1px rgba(0,0,0,0.5); }
+.lens { position: absolute; left: 20px; top: 33%; height: 30%; width: 4px; border-radius: 2px; background: linear-gradient(#f3c96b, #8a6a3a 60%, #6f93a8); box-shadow: 0 0 0 1px rgba(0,0,0,0.5); }
 .lens span { position: absolute; left: 22px; transform: translateY(50%); font-size: 12px; white-space: nowrap; text-shadow: 0 0 4px #000, 0 0 2px #000; }
 .lens i { position: absolute; left: -10px; width: 24px; height: 24px; margin-bottom: -12px; border-radius: 50%; border: 3px solid #fff2cf; background: rgba(255, 242, 207, 0.22); box-shadow: 0 0 8px rgba(0, 0, 0, 0.7); }
 .brake { position: absolute; top: 62px; left: 50%; transform: translateX(-50%); background: rgba(120, 78, 20, 0.92); border: 1px solid var(--gold); border-radius: 6px; padding: 4px 14px; }
@@ -67,7 +67,7 @@
 .bbar .bstr { height: 16px; } .bmsg { min-height: 18px; font-size: 12px; } .bbtn { display: flex; gap: 6px; justify-content: center; margin-top: 5px; }
 .rbottom { left: 10px; right: 290px; pointer-events: none; } .rbottom > * { pointer-events: auto; } .rbottom .cards { align-self: flex-start; }
 .rinset { position: absolute; right: 8px; bottom: 8px; padding: 8px; } .rinset canvas { display: block; border-radius: 4px; cursor: pointer; }
-.inbattle .lens { top: 22%; }
+.inbattle .lens { top: 33%; }
 .rresult { position: absolute; left: 50%; top: 34%; transform: translateX(-50%); text-align: center; padding: 16px 34px; } .rresult h1 { margin: 0; font: 600 28px Georgia, serif; } .rresult p { margin: 6px 0; }
 .rdbg { position: absolute; left: 10px; bottom: 2px; font-size: 11px; color: #fff; text-shadow: 0 0 3px #000; }
 button.go { background: #8a6424; border-color: var(--gold); font-size: 15px; padding: 7px 22px; margin: 8px 8px 0 0; } button.go:disabled { opacity: 0.6; }

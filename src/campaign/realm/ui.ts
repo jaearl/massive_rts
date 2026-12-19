@@ -105,7 +105,7 @@ export class RealmUI {
   private end(won: boolean, text: string) {
     if (this.ended) return;
     this.ended = true;
-    const w = el('div', 'rhelp', document.body), b = el('div', 'panel', w, `<h1>${won ? 'The realm is yours' : 'The war is lost'}</h1><p>${text}</p><p>Day ${Math.floor(this.app.campaign.day)} · ${this.app.campaign.fought} battles</p>`);
+    const w = el('div', 'rhelp', document.body), b = el('div', 'panel', w, `<h1>${won ? 'The realm is yours' : 'The war is lost'}</h1><p>${text}</p><p>Day ${Math.floor(this.app.campaign.day) + 1} · ${this.app.campaign.fought} battles</p>`);
     el('button', 'go', b, 'Play again').onclick = () => { const q = new URLSearchParams(location.search); q.set('seed', String(1 + Math.floor(Math.random() * 999))); location.search = q.toString(); };
     el('button', '', b, 'Look around').onclick = () => w.remove();
   }

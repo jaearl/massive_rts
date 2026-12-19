@@ -396,7 +396,7 @@ export class Campaign {
     if (my >= 0) {
       const n = (v: number) => v.toLocaleString('en');
       s.report = { title: s.title, won, text: `We lost ${n(lost[my])} of ${n(brought[my])} men; they lost ${n(lost[1 - my])} of ${n(brought[1 - my])}.` };
-      this.say('result', `${s.title}: ${won ? 'victory' : 'defeat'}. ${s.report.text}`, s.x, s.z, { good: won });
+      this.say('result', `${s.title}: ${won ? 'victory' : 'defeat'}. ${s.report.text}`, s.x, s.z, { good: won, big: true });
     }
     if (t && wf !== t.owner) {
       // taken: the attackers leave a small guard

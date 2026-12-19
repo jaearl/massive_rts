@@ -316,8 +316,8 @@ export class App {
     this.fieldBox.style.visibility = 'visible';
     const c = centroid(b.sim.batList.filter((q) => q.team === Math.max(0, my)));
     const e = b.town ?? centroid(b.sim.batList.filter((q) => q.team !== Math.max(0, my)));
-    f.x = c.x * 0.5 + e.x * 0.5; f.z = c.z * 0.5 + e.z * 0.5;
-    f.yaw = this.yaw; f.dist = 430; f.goal = 320; this.settle = 2.5;
+    f.x = c.x * 0.57 + e.x * 0.43; f.z = c.z * 0.57 + e.z * 0.43;
+    f.yaw = this.yaw; f.dist = 430; f.goal = 345; this.settle = 2.5;
     s.hold = Math.min(s.hold, 1);
     if (my === 0) {
       b.captains[0].enabled = false;
