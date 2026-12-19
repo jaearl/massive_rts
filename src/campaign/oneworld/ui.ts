@@ -59,7 +59,7 @@ export function makeUI(o: UIOptions) {
   const speeds = el('span', 'ow-speeds', top);
   const speedBtns = [0, 1, 2, 4, 8].map((s) => {
     const b = el('button', '', speeds, s ? `${s}×` : '❚❚') as HTMLButtonElement;
-    b.title = s ? `Speed ${s}×  (+ and − keys)` : 'Pause (Space)';
+    b.title = s ? `Speed ${s}×  (+ and − keys)` : 'Pause (P)';
     b.onclick = () => { o.setSpeed(s); b.blur(); };
     return { s, b };
   });
@@ -130,7 +130,7 @@ export function makeUI(o: UIOptions) {
       <li><b>Zoomed in</b> you can command battalions: click or box-select, right-click to move, <b>right-drag</b> to draw a line, <b>Ctrl</b> = attack. The general leaves those to you.</li>
       <li>Ordering an army away during a fight makes it <b>withdraw</b>.</li>
     </ul>
-    <p class="ow-keys"><kbd>1</kbd>–<kbd>6</kbd> armies · <kbd>Space</kbd> pause · <kbd>+</kbd> <kbd>−</kbd> speed · <kbd>C</kbd> latest news · <kbd>WASD</kbd> pan · <kbd>Q</kbd> <kbd>E</kbd> turn</p>
+    <p class="ow-keys"><kbd>1</kbd>–<kbd>6</kbd> armies · <kbd>P</kbd> pause · hold <kbd>Space</kbd> up close: where units will stand · <kbd>+</kbd> <kbd>−</kbd> speed · <kbd>C</kbd> latest news · <kbd>WASD</kbd> pan · <kbd>Q</kbd> <kbd>E</kbd> turn</p>
     <button>Got it</button>`);
   const helpBtn = el('button', 'ow-helpbtn', root, '?') as HTMLButtonElement;
   helpBtn.title = 'Goal and controls';
@@ -332,7 +332,7 @@ export function makeUI(o: UIOptions) {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const key = e.key.toLowerCase();
     let used = true;
-    if (key === ' ') { if (!e.repeat) o.setSpeed(o.speed() ? 0 : -1); }
+    if (key === 'p') { if (!e.repeat) o.setSpeed(o.speed() ? 0 : -1); }
     else if (key === '+' || key === '=') o.setSpeed(Math.min(8, Math.max(1, o.speed() * 2)));
     else if (key === '-' || key === '_') o.setSpeed(Math.max(1, o.speed() / 2));
     else if (/^[1-9]$/.test(key)) { const a = armies()[Number(key) - 1]; if (a && !e.repeat) tapArmy(a, e.shiftKey); }

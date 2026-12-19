@@ -239,7 +239,7 @@ Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
 
 ## Live campaign
 
-`/campaign.html` is the current direction: a live (not turn-based) war across a realm. Zoom sets the pace of the map, from days flying past down to battle pace, and the realm keeps going at battle pace while you command a battle. A day on the map is always worth 22 seconds of battle. It blends the Two Clocks and Time Lens prototypes below.
+`/campaign.html` is the current direction: a live (not turn-based) war across a realm. Zoom sets the pace of the map, from a day every 5 seconds down to battle pace (− and + change the speed), and the realm keeps going at battle pace while you command a battle. A day on the map is always worth 22 seconds of battle. It blends the Two Clocks and Time Lens prototypes below.
 
 ### Prototypes
 

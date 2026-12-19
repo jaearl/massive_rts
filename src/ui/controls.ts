@@ -4,7 +4,7 @@ import { BUILDING_STATS, FOUND_COST, RANK_NAMES, TEAM_COLORS, UNIT_ICONS, UNIT_N
 import { Battalion, Sim, Stance, planLine } from '../core/sim';
 import { centroid, formArmy, formArmyAlong, isMixed, planArmyAlong } from '../core/tactics';
 import { bannerTop } from '../render/effects';
-import { LineBatch } from '../render/overlay';
+import { LineBatch, SlotMarks } from '../render/overlay';
 import type { Scene3D } from '../render/scene3d';
 import type { RTSCamera } from './camera';
 import { el } from './hud';
@@ -47,6 +47,8 @@ export function battleControls(o: ControlOptions): Controls {
   }
   const lines = new LineBatch((x, z) => view.heightAt(x, z));
   view.overlay.add(lines.mesh);
+  const marks = new SlotMarks((x, z) => view.heightAt(x, z));
+  view.overlay.add(marks.mesh);
 
   // ---------------------------------------------------------------- selection
   const selected = () => world.batList.filter((b) => b.selected && b.team === 0 && b.count);
@@ -69,7 +71,14 @@ export function battleControls(o: ControlOptions): Controls {
   wider.onclick = () => { for (const b of selected()) { world.setWidth(b, Math.min(b.count, Math.round(b.width * 1.3) + 1)); } };
   const deeper = el('button', '', toolbar, 'Deeper ↕') as HTMLButtonElement;
   deeper.onclick = () => { for (const b of selected()) { world.setWidth(b, Math.max(3, Math.round(b.width / 1.3))); } };
-  const allBtn = el('button', '', toolbar, 'Select all <kbd>Space</kbd>') as HTMLButtonElement;
+  const allBtn = el('button', '', toolbar, 'Select all <kbd>Ctrl+A</kbd>') as HTMLButtonElement;
+  /** Held down: show where every unit has been ordered to stand. */
+  let showPlaces = false, placesAt = 0;
+  const placeBtn = el('button', '', toolbar, 'Placement <kbd>Space</kbd>') as HTMLButtonElement;
+  placeBtn.title = 'Hold to see where every unit is ordered to stand and which way it will face';
+  placeBtn.onmousedown = () => { showPlaces = true; };
+  on(window, 'mouseup', () => { showPlaces = false; });
+  on(window, 'blur', () => { showPlaces = false; });
   const foundBtn = el('button', '', toolbar, `Found base <kbd>T</kbd>`) as HTMLButtonElement;
   const rallyBtn = el('button', '', toolbar, 'Rally point <kbd>R</kbd>') as HTMLButtonElement;
   if (!econ) { foundBtn.remove(); rallyBtn.remove(); }
@@ -78,7 +87,8 @@ export function battleControls(o: ControlOptions): Controls {
   rallyBtn.onclick = () => { placingRally = !placingRally; rallyBtn.classList.toggle('armed', placingRally); };
   rallyBtn.oncontextmenu = (e) => { e.preventDefault(); world.setRally(0, null); };
   foundBtn.onclick = () => foundBase();
-  allBtn.onclick = () => select(world.teamBattalions(0).filter((b) => !b.forming));
+  const selectAll = () => select(world.teamBattalions(0).filter((b) => !b.forming));
+  allBtn.onclick = selectAll;
   const cards = el('div', 'cards', bottom);
   dom.push(toolbar, cards);
   let cardKey = '';
@@ -240,7 +250,8 @@ export function battleControls(o: ControlOptions): Controls {
     ctrl = e.ctrlKey; alt = e.altKey;
     if (e.key === 'Alt') e.preventDefault();
     const k = e.key.toLowerCase();
-    if (k === ' ') { e.preventDefault(); select(world.teamBattalions(0).filter((b) => !b.forming)); }
+    if (k === ' ') { e.preventDefault(); showPlaces = true; }
+    if (k === 'a' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); selectAll(); }
     if (k === 'g') setStance('aggressive');
     if (k === 'h') setStance('hold');
     if (k === 'k') setStance('skirmish');
@@ -263,7 +274,10 @@ export function battleControls(o: ControlOptions): Controls {
       }
     }
   });
-  on(window, 'keyup', (e) => { ctrl = e.ctrlKey; alt = e.altKey; });
+  on(window, 'keyup', (e) => {
+    ctrl = e.ctrlKey; alt = e.altKey;
+    if (e.key === ' ') { e.preventDefault(); showPlaces = false; } // or it would press the last clicked button
+  });
 
   /** The free expansion site the current selection is standing on (or the nearest free one). */
   function siteForSelection() {
@@ -314,11 +328,29 @@ export function battleControls(o: ControlOptions): Controls {
   let lastGroupKey = { n: -1, t: 0 };
 
   // ---------------------------------------------------------------- overlay drawing
-  const ORDER_COL = 0x9fe07a, ATTACK_COL = 0xff8a5c;
+  const ORDER_COL = 0x9fe07a, ATTACK_COL = 0xff8a5c, STAND_COL = 0xfff2a8;
+  /** Every unit's ordered place: one mark per man, the outline, and a line from the unit to it. */
+  function drawPlaces() {
+    const fresh = performance.now() > placesAt; // the marks only change with orders and losses
+    if (fresh) { placesAt = performance.now() + 120; marks.begin(); }
+    for (const b of world.teamBattalions(0)) {
+      if (b.forming || !b.count) continue;
+      const sp = b.spacing, w = Math.min(b.width, b.count), away = Math.hypot(b.ox - b.ax, b.oz - b.az) > 3;
+      const col = !away ? STAND_COL : b.mode === 'attack' ? ATTACK_COL : ORDER_COL;
+      if (fresh) marks.formation(b.ox, b.oz, b.odx, b.odz, b.count, w, sp, col);
+      // the front rank stands on the ordered point, so the outline starts half a step ahead of it
+      lines.footprint(b.ox + b.odx * sp / 2, b.oz + b.odz * sp / 2, b.odx, b.odz, w * sp, Math.ceil(b.count / w) * sp, b.selected ? 0xffffff : col);
+      if (away) lines.arrow(b.ax, b.az, b.ox, b.oz, col, 4);
+    }
+    if (fresh) marks.end();
+    marks.mesh.visible = marks.mesh.count > 0;
+  }
   function drawOverlay() {
     lines.begin();
     const sel = selected();
-    for (const b of sel) {
+    if (!active()) showPlaces = false;
+    if (showPlaces) drawPlaces(); else { marks.hide(); placesAt = 0; }
+    if (!showPlaces) for (const b of sel) {
       const sp = b.spacing, w = Math.min(b.width, b.count), rows = Math.ceil(b.count / w);
       if (b.mode !== 'idle' && (!o.orderFilter || o.orderFilter(b))) {
         const col = b.mode === 'attack' ? ATTACK_COL : ORDER_COL;
@@ -361,6 +393,8 @@ export function battleControls(o: ControlOptions): Controls {
       for (const d of dom) d.remove();
       view.overlay.remove(lines.mesh);
       lines.mesh.geometry.dispose();
+      view.overlay.remove(marks.mesh);
+      marks.dispose();
     },
   };
 }

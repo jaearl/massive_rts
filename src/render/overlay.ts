@@ -75,3 +75,52 @@ export class LineBatch {
     g.attributes.color.needsUpdate = true;
   }
 }
+
+/** One small arrowhead on the ground per soldier of a formation: where each man is to stand and which way he faces. */
+export class SlotMarks {
+  readonly mesh: THREE.InstancedMesh;
+  private n = 0;
+  private c = new THREE.Color();
+
+  constructor(private heightAt: (x: number, z: number) => number, private max = 42000) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.5, 0.36, 0, -0.36, 0, 0, -0.14, -0.36, 0, -0.36], 3));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    const m = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide, fog: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
+    this.mesh = new THREE.InstancedMesh(g, m, max);
+    this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 9;
+    this.mesh.count = 0;
+    this.mesh.visible = false;
+  }
+
+  begin() { this.n = 0; }
+
+  /** A formation of `count` men, `width` files wide, front rank centred on (x,z) and facing (fx,fz). */
+  formation(x: number, z: number, fx: number, fz: number, count: number, width: number, spacing: number, color: number) {
+    const M = this.mesh.instanceMatrix.array, C = this.mesh.instanceColor!.array, w = Math.max(1, Math.min(width, count)), rows = Math.ceil(count / w), s = Math.max(1, spacing * 0.8);
+    this.c.setHex(color);
+    for (let k = 0; k < count && this.n < this.max; k++, this.n++) {
+      const row = (k / w) | 0, inRow = row === rows - 1 ? count - row * w : w, lat = (k - row * w - (inRow - 1) / 2) * spacing;
+      const px = x - fz * lat - fx * row * spacing, pz = z + fx * lat - fz * row * spacing, o = this.n * 16;
+      // columns: right (fz,0,-fx), up, forward (fx,0,fz), position
+      M[o] = fz * s; M[o + 1] = 0; M[o + 2] = -fx * s; M[o + 3] = 0;
+      M[o + 4] = 0; M[o + 5] = 1; M[o + 6] = 0; M[o + 7] = 0;
+      M[o + 8] = fx * s; M[o + 9] = 0; M[o + 10] = fz * s; M[o + 11] = 0;
+      M[o + 12] = px; M[o + 13] = this.heightAt(px, pz) + 0.22; M[o + 14] = pz; M[o + 15] = 1;
+      C[this.n * 3] = this.c.r; C[this.n * 3 + 1] = this.c.g; C[this.n * 3 + 2] = this.c.b;
+    }
+  }
+
+  end() {
+    const m = this.mesh.instanceMatrix, c = this.mesh.instanceColor!;
+    this.mesh.count = this.n;
+    this.mesh.visible = this.n > 0;
+    m.clearUpdateRanges(); m.addUpdateRange(0, this.n * 16); m.needsUpdate = true;
+    c.clearUpdateRanges(); c.addUpdateRange(0, this.n * 3); c.needsUpdate = true;
+  }
+
+  hide() { this.mesh.visible = false; }
+  dispose() { this.mesh.geometry.dispose(); (this.mesh.material as THREE.Material).dispose(); this.mesh.dispose(); }
+}

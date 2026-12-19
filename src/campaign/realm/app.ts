@@ -40,6 +40,8 @@ export class App {
   /** The battle on screen. */
   watch: BattleSite | null = null;
   paused = true;
+  /** Map speed chosen by the player (kept between games). */
+  speed = 1;
   selArmy: Army | null = null;
   selTown: Town | null = null;
   rate: Rate = { days: 0, battle: 0 };
@@ -65,6 +67,8 @@ export class App {
     const q = new URLSearchParams(location.search);
     this.campaign = new Campaign({ seed: Number(q.get('seed') ?? 1) });
     this.zoom = this.zoomGoal = policy.startZoom;
+    const kept = Number(localStorage.getItem('realm.speed'));
+    if (policy.speeds?.includes(kept)) this.speed = kept;
     this.fieldBox = el('div', 'viewport field', document.body);
     this.mapBox = el('div', 'viewport mapbox', document.body);
     this.clouds = el('div', 'clouds', document.body);
@@ -146,7 +150,16 @@ export class App {
     return {
       zoom: this.zoom, inBattle: this.mode === 'battle', dist: this.cam.dist,
       fighting: this.campaign.battles.some((s) => s.player && !s.battle.over),
+      speed: this.speed,
     };
+  }
+
+  /** One step faster (1) or slower (-1) on the map. */
+  changeSpeed(by: number) {
+    const all = this.policy.speeds;
+    if (!all) return;
+    this.speed = all[clamp(all.indexOf(this.speed) + by, 0, all.length - 1)];
+    localStorage.setItem('realm.speed', String(this.speed));
   }
 
   /** Men who just marched on (or were here before we looked) stand in their ranks from the first frame. */
@@ -435,6 +448,8 @@ export class App {
       if (k === 'p') this.paused = !this.paused;
       if (k === 'm' && this.mode === 'battle') this.leave();
       if (this.mode !== 'map') return;
+      if (k === '+' || k === '=') this.changeSpeed(1);
+      if (k === '-' || k === '_') this.changeSpeed(-1);
       if (k === 'escape') { this.selArmy = null; this.selTown = null; this.ui.selection(); }
       if (k === 'h' && this.selArmy?.faction === BLUE) this.campaign.halt(this.selArmy);
       if (k === 'tab') { e.preventDefault(); this.cycle(); }

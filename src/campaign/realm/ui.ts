@@ -22,6 +22,7 @@ export class RealmUI {
   private townL: HTMLElement[]; private armyL = new Map<number, HTMLElement>(); private swords = new Map<number, HTMLElement>(); private rows = new Map<number, HTMLElement>();
   private hintT = 0; private slow = 0; private needle: HTMLElement | null = null; private hands: HTMLElement[] = []; private ang = [0, 0];
   private big: HTMLElement; private small: HTMLElement; private brakeEl: HTMLElement; private ended = false;
+  private speedBox: HTMLElement | null = null; private speedNow: (() => void) | null = null;
 
   constructor(private app: App) {
     const P = app.policy;
@@ -35,6 +36,12 @@ export class RealmUI {
     }
     const tx = el('div', 'rrate', this.clock);
     this.big = el('b', '', tx); this.small = el('span', '', tx);
+    if (P.speeds) {
+      const box = this.speedBox = el('span', 'rspeed', top);
+      const step = (by: number, label: string, title: string) => { const b = el('button', '', box, label); b.title = title; b.onclick = () => { app.changeSpeed(by); b.blur(); }; return b; };
+      const down = step(-1, '−', 'Slower map (− key)'), val = el('b', '', box), up = step(1, '+', 'Faster map (+ key)');
+      this.speedNow = () => { setText(val, `${app.speed}×`); down.disabled = app.speed === P.speeds![0]; up.disabled = app.speed === P.speeds!.at(-1); };
+    }
     this.gold = el('span', 'rgold', top); this.towns = el('span', 'rtowns', top);
     this.pause = el('button', '', top, 'Pause <kbd>P</kbd>');
     this.pause.onclick = () => { app.paused = !app.paused; };
@@ -72,7 +79,7 @@ export class RealmUI {
       <p>You are <b class="blue">House Merrow</b>. Take <b class="redf">Korvath</b>, the seat of House Tarrock in the north-east, before they take Merrowgate. Towns pay gold and give recruits.</p>
       <p>Two armies are ready. <b>Send one to Fernby or Oxenholt</b> and your first battle is half a minute away.</p>${P.tips.map((t) => `<p>${t}</p>`).join('')}</div>
       <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it</li><li><b>Scroll in on crossed swords</b> to go down to the battle; scroll out to come back (or <kbd>B</kbd> / <kbd>M</kbd>)</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>P</kbd> pause</li></ul>
-      <h2>In battle</h2><ul><li><b>Drag a box</b> or click to select battalions, <kbd>Space</kbd> = all</li><li><b>Right-click</b> to move, <b>right-drag</b> a line to set the front; hold <kbd>Ctrl</kbd> to attack on the way</li><li><kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> stance: aggressive, hold, skirmish</li></ul></div></div>`;
+      <h2>In battle</h2><ul><li><b>Drag a box</b> or click to select battalions, <kbd>Ctrl+A</kbd> = all</li><li>Hold <kbd>Space</kbd> to see where every unit is ordered to stand</li><li><b>Right-click</b> to move, <b>right-drag</b> a line to set the front; hold <kbd>Ctrl</kbd> to attack on the way</li><li><kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> stance: aggressive, hold, skirmish</li></ul></div></div>`;
     this.startBtn = el('button', 'go', box, 'Mustering the armies…') as HTMLButtonElement;
     this.startBtn.disabled = true;
     this.startBtn.onclick = () => this.closeHelp();
@@ -117,6 +124,7 @@ export class RealmUI {
     this.panel.classList.toggle('away', inB || tr);
     for (const e of [this.bar, this.bottom, this.insetBox]) e.classList.toggle('hidden', !inB || tr);
     this.root.classList.toggle('inbattle', inB);
+    this.speedBox?.classList.toggle('hidden', inB); // a battle is always in real time
     if (!inB || !a.watch?.battle.over) this.result.classList.add('hidden');
     if (inB && a.watch) this.battleBar(a.watch);
     if (!tr) this.selection();
@@ -224,6 +232,7 @@ export class RealmUI {
     const a = this.app, c = a.campaign, P = a.policy, L = a.lens();
     const d = P.describe(a.rate, L);
     setText(this.big, a.paused ? 'paused' : d.big); setText(this.small, a.paused ? '' : d.small);
+    this.speedNow?.();
     if (this.needle) this.needle.style.bottom = `${d.needle * 100}%`;
     if (this.hands.length && !a.paused) {
       this.ang[0] += a.rate.days * dt * 360; this.ang[1] += a.rate.battle * dt * 24;

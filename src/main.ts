@@ -44,7 +44,7 @@ const hud = new HUD(game, {
     '<b>T</b> found a base: move troops onto a dashed site ring, then press T (' + FOUND_COST + ' gold)',
     '<b>R</b> rally point at the cursor (new battalions march there) · <b>Shift+R</b> clear it · <b>Ctrl+click</b> a card = all of that type',
     'Builders put up and repair buildings; keep enemies away from them · <b>U</b> show/hide upgrades (click one you cannot afford yet to save up) · battalions rank up ★ from kills',
-    '<b>Space</b> select all · <b>Ctrl+1-9</b> group · <b>1-9</b> recall',
+    'Hold <b>Space</b> to see where every unit is ordered to stand · <b>Ctrl+A</b> select all · <b>Ctrl+1-9</b> group · <b>1-9</b> recall',
     '<b>G/H/K</b> stance: aggressive / hold / skirmish',
     '<b>WASD</b> pan · <b>Q/E</b> rotate · wheel zoom · <b>V</b> voxel/low-poly · <b>B</b> shadows · <b>P</b> pause · <b>+/-</b> speed',
   ],
