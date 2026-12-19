@@ -19,6 +19,10 @@ export interface ControlOptions {
   econ?: boolean;
   /** Return false to ignore mouse and keys for now (e.g. while the campaign map is on screen). */
   active?: () => boolean;
+  /** Which of the player's battalions get a card (default: all). */
+  cardFilter?: (b: Battalion) => boolean;
+  /** Whose orders are drawn on the ground (default: all). The others just get an outline where they stand. */
+  orderFilter?: (b: Battalion) => boolean;
 }
 
 export interface Controls {
@@ -82,7 +86,7 @@ export function battleControls(o: ControlOptions): Controls {
   const stars = (n: number) => '★'.repeat(n);
   let lastClick = { id: -1, t: 0 };
   function refreshCards() {
-    const mine = world.teamBattalions(0).sort((a, b) => a.type - b.type || a.num - b.num);
+    const mine = world.teamBattalions(0).filter((b) => !o.cardFilter || o.cardFilter(b)).sort((a, b) => a.type - b.type || a.num - b.num);
     const key = mine.map((b) => b.id).join(',');
     if (key !== cardKey) {
       cardKey = key;
@@ -316,7 +320,7 @@ export function battleControls(o: ControlOptions): Controls {
     const sel = selected();
     for (const b of sel) {
       const sp = b.spacing, w = Math.min(b.width, b.count), rows = Math.ceil(b.count / w);
-      if (b.mode !== 'idle') {
+      if (b.mode !== 'idle' && (!o.orderFilter || o.orderFilter(b))) {
         const col = b.mode === 'attack' ? ATTACK_COL : ORDER_COL;
         lines.footprint(b.tx, b.tz, b.dx, b.dz, w * sp, rows * sp, col);
         lines.seg(b.ax, b.az, b.tx, b.tz, col);

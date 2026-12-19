@@ -16,15 +16,15 @@ export interface WxU {
   uTime: { value: number }; uRain: { value: number }; uSkyLo: { value: THREE.Color }; uSkyHi: { value: THREE.Color };
 }
 
-export function makeLandData(t: Terrain, villages: { x: number; z: number }[]): LandData {
+export function makeLandData(t: Terrain, villages: { x: number; z: number }[], bases = true): LandData {
   const n = t.n;
   const height = new THREE.DataTexture(new Float32Array(t.heights), n, n, THREE.RedFormat, THREE.FloatType);
   height.minFilter = height.magFilter = THREE.NearestFilter;
   height.needsUpdate = true;
   const c = new Uint8Array(n * n * 4);
   const sites = [
-    ...BASE_SITES.map((p) => ({ ...p, r: 72 })),
-    ...EXPANSION_SITES.map((p) => ({ ...p, r: 58 })),
+    ...(bases ? BASE_SITES.map((p) => ({ ...p, r: 72 })) : []),
+    ...(bases ? EXPANSION_SITES.map((p) => ({ ...p, r: 58 })) : []),
     ...villages.map((p) => ({ ...p, r: 20 })),
   ];
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
@@ -259,9 +259,10 @@ const TILE = 28, COARSE_FROM = 200;
 /** Draw only the ground tiles in view (as geometry groups, so the mesh needs a material array). */
 export function updateGround(g: THREE.BufferGeometry, frustum: THREE.Frustum, eye: THREE.Vector3) {
   g.clearGroups();
+  const coarseFrom = (g.userData.coarseFrom as number | undefined) ?? COARSE_FROM;
   for (const t of g.userData.tiles as GroundTile[]) {
     if (!frustum.intersectsBox(t.box)) continue;
-    const far = t.box.distanceToPoint(eye) > COARSE_FROM;
+    const far = t.box.distanceToPoint(eye) > coarseFrom;
     const start = far ? t.coarse : t.full, count = far ? t.nCoarse : t.nFull;
     const last = g.groups[g.groups.length - 1];
     if (last && last.start + last.count === start) last.count += count; // neighbours in the buffer: one draw call

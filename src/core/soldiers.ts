@@ -33,7 +33,18 @@ function boxesOverlap(A: Frame, B: Frame) {
   return true;
 }
 
+export interface SoldierOptions {
+  /** Most soldiers shown at once (default: both teams at the population cap). */
+  max?: number;
+  /** Half-size of the area around `focus` where soldiers push each other apart (default: the whole map). */
+  reach?: number;
+}
+
 export class Soldiers {
+  /** On huge maps: only battalions this accepts get individual soldiers; the others stay pure sim state. */
+  shown: ((b: Battalion) => boolean) | null = null;
+  /** Battalions entering the shown set appear standing in formation, not walking in. */
+  private placed = new Set<number>();
   readonly max: number;
   alive: Uint8Array; team: Uint8Array; type: Uint8Array; moving: Uint8Array;
   bat: Int32Array; slot: Int32Array; cellIdx: Int32Array;
@@ -63,15 +74,46 @@ export class Soldiers {
   pHi = 0;
   private pFree: number[] = [];
 
-  constructor(readonly sim: Sim) {
-    const m = sim.popCap * 2 + 400;
+  constructor(readonly sim: Sim, opts: SoldierOptions = {}) {
+    const m = opts.max ?? sim.popCap * 2 + 400;
     this.max = m;
     this.alive = new Uint8Array(m); this.team = new Uint8Array(m); this.type = new Uint8Array(m); this.moving = new Uint8Array(m);
     this.bat = new Int32Array(m); this.slot = new Int32Array(m); this.cellIdx = new Int32Array(m);
     this.x = new Float32Array(m); this.z = new Float32Array(m); this.px = new Float32Array(m); this.pz = new Float32Array(m);
     this.face = new Float32Array(m); this.rad = new Float32Array(m);
     this.vx = new Float32Array(m); this.vz = new Float32Array(m); this.sepMask = new Uint8Array(m);
-    this.grid = new SpatialGrid(3, m);
+    this.grid = new SpatialGrid(3, m, opts.reach);
+  }
+
+  /** Centre of the area where soldiers are shown (with `reach`). */
+  focus(x: number, z: number) { this.grid.ox = x; this.grid.oz = z; }
+
+  /** Show a battalion's soldiers at their slots, already in step, so nobody sees them appear. */
+  private place(b: Battalion) {
+    const ang = Math.atan2(b.dx, b.dz);
+    this.vis.set(b.id, { ax: b.ax, az: b.az, ang, crowded: false, settled: false, n: 0, width: 0 });
+    this.shape.set(b.id, { dx: b.dx, dz: b.dz, width: b.width });
+    const n = b.count, w = Math.max(1, Math.min(b.width, n)), rows = Math.ceil(n / w), sp = b.spacing;
+    const d = Math.hypot(b.tx - b.ax, b.tz - b.az), mods = this.sim.teams[b.team].mods;
+    const v = b.moving && d > 0.5 ? UNIT_STATS[b.type].speed * mods.speed * mods.speedT[b.type] * b.pace * 0.92 : 0;
+    const vx = v ? ((b.tx - b.ax) / d) * v : 0, vz = v ? ((b.tz - b.az) / d) * v : 0;
+    for (let k = 0; k < n; k++) {
+      const row = (k / w) | 0, inRow = row === rows - 1 ? n - row * w : w, lat = (k - row * w - (inRow - 1) / 2) * sp;
+      const before = this.count;
+      this.add(b, 0, 0);
+      if (this.count === before) return; // full
+      const list = this.lists.get(b.id)!, i = list[list.length - 1];
+      this.x[i] = this.px[i] = b.ax - b.dz * lat - b.dx * row * sp;
+      this.z[i] = this.pz[i] = b.az + b.dx * lat - b.dz * row * sp;
+      this.vx[i] = vx; this.vz[i] = vz; this.moving[i] = v ? 1 : 0;
+    }
+  }
+
+  /** Forget a battalion's soldiers without corpses (it left the shown set). */
+  private unplace(id: number) {
+    const list = this.lists.get(id);
+    if (list) { while (list.length) this.removeAt(list, list.length - 1, false); this.lists.delete(id); }
+    this.vis.delete(id); this.shape.delete(id); this.placed.delete(id);
   }
 
   /** Battalion's soldier list (slot order: front rank first). */
@@ -123,16 +165,16 @@ export class Soldiers {
     for (const e of events) {
       if (e.k === 'spawn') {
         const b = sim.bats[e.bat];
-        if (b) for (let k = 0; k < e.n; k++) this.add(b, e.x, e.z);
+        if (b && (!this.shown || this.placed.has(b.id))) for (let k = 0; k < e.n; k++) this.add(b, e.x, e.z);
       } else if (e.k === 'death') {
         const list = this.lists.get(e.bat);
         if (list) this.kill(sim.bats[e.bat], list, e.n, e.melee);
       } else if (e.k === 'volley') {
-        this.volley(e.from, e.to, e.n, e.stone, e.t);
+        if (!this.shown || this.placed.has(e.from) || this.placed.has(e.to)) this.volley(e.from, e.to, e.n, e.stone, e.t);
       } else if (e.k === 'merge') {
         // move the soldiers over to the other battalion's list (no corpses)
         const from = this.lists.get(e.from), b = sim.bats[e.to];
-        if (from && b) {
+        if (from && b && (!this.shown || this.placed.has(b.id))) {
           let to = this.lists.get(e.to);
           if (!to) { to = []; this.lists.set(e.to, to); }
           for (const i of from) { this.bat[i] = e.to; this.slot[i] = to.length; to.push(i); }
@@ -192,6 +234,14 @@ export class Soldiers {
   update(dt = TICK) {
     this.time += dt;
     const sim = this.sim;
+    if (this.shown) {
+      for (const b of sim.batList) {
+        const on = b.count > 0 && this.shown(b), was = this.placed.has(b.id);
+        if (on && !was) { this.unplace(b.id); this.place(b); this.placed.add(b.id); }
+        else if (!on && was) this.unplace(b.id);
+      }
+      for (const id of this.placed) if (!sim.bats[id]) this.placed.delete(id);
+    }
     // reconcile with the authoritative counts (handles late joiners / dropped events)
     for (const [id, list] of this.lists) {
       const b = sim.bats[id];
@@ -199,6 +249,7 @@ export class Soldiers {
       if (list.length > b.count) this.kill(b, list, list.length - b.count, b.melee >= 0);
     }
     for (const b of sim.batList) {
+      if (this.shown && !this.placed.has(b.id)) continue;
       const list = this.lists.get(b.id);
       const have = list ? list.length : 0;
       for (let k = have; k < b.count; k++) this.add(b, b.cx, b.cz);
@@ -271,7 +322,7 @@ export class Soldiers {
       if (e) { const dx = e.cx - b.cx, dz = e.cz - b.cz, d = Math.sqrt(dx * dx + dz * dz) || 1; ux = dx / d; uz = dz / d; }
       const target = !e && b.engageBat >= 0; // shooting: the sim already turns the formation to face the target
       const mods = sim.teams[b.team].mods;
-      const spd = st.speed * mods.speed * mods.speedT[b.type];
+      const spd = st.speed * mods.speed * mods.speedT[b.type] * b.pace;
       const crowded = v.crowded ? 1 : 0;
       for (let k = 0; k < n; k++) {
         const i = list[k];

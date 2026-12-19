@@ -16,6 +16,9 @@ export interface CamInfo { x: number; z: number; dist: number; yaw: number; }
 
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
+/** Camera distances over which the view turns into the war table (a page may change them before starting). */
+export const TABLE_ZOOM = { from: 380, to: 560 };
+
 // ------------------------------------------------------------------ ground wear
 
 const WEAR_N = 512;
@@ -264,7 +267,7 @@ const POLE = 7.5;
 /** Banners grow with zoom so they stay readable from far out. */
 export const bannerScale = (dist: number) => Math.min(4, Math.max(1.2, dist / 130));
 /** Height above the ground of a banner's top, plus the war-table token under it. */
-export const bannerTop = (dist: number) => (POLE + 1) * bannerScale(dist) + 2 * bannerScale(dist) * smooth(380, 560, dist);
+export const bannerTop = (dist: number) => (POLE + 1) * bannerScale(dist) + 2 * bannerScale(dist) * smooth(TABLE_ZOOM.from, TABLE_ZOOM.to, dist);
 
 function bannerGeometry() {
   const tag = (g: THREE.BufferGeometry, part: number) => {
@@ -407,7 +410,7 @@ export class Effects {
     const gdt = this.lastSim < 0 ? 0 : Math.max(0, Math.min(0.5, w.time - this.lastSim));
     this.lastSim = w.time;
     this.time += frameDt;
-    this.table = smooth(380, 560, cam.dist);
+    this.table = smooth(TABLE_ZOOM.from, TABLE_ZOOM.to, cam.dist);
     this.ground.uTable.value = this.table;
     const k = this.table;
 

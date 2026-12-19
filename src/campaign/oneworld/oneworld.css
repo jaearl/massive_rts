@@ -1,0 +1,91 @@
+.ow { position: fixed; inset: 0; pointer-events: none; z-index: 3; font-size: 13px; }
+.ow-box, .ow-card, .ow-note, .ow-helpbtn, .ow-labels > * { pointer-events: auto; }
+.ow-box { background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; box-shadow: 0 4px 18px rgba(0,0,0,0.35); }
+.ow small { color: var(--muted); font-size: 11px; font-weight: 400; }
+.ow .ow-red { color: var(--red); }
+
+.gameover { z-index: 10; }
+.ow-top { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 18px; align-items: center; padding: 5px 14px; white-space: nowrap; }
+.ow-gold { color: var(--gold); font-weight: 600; }
+.ow-time { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+.ow-speeds { display: flex; gap: 3px; }
+.ow-speeds button { padding: 2px 8px; min-width: 32px; }
+.ow-slow { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.ow-slow input { accent-color: var(--gold); margin: 0; }
+
+.ow-list { position: absolute; left: 8px; top: 52px; width: 204px; display: flex; flex-direction: column; gap: 5px; }
+.ow-card { background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; padding: 5px 8px 4px; cursor: pointer; display: grid; grid-template-columns: auto 1fr auto; gap: 2px 7px; align-items: baseline; }
+.ow-card:hover { border-color: var(--gold); }
+.ow-card.on { background: rgba(104, 86, 42, 0.94); border-color: #fff2a8; }
+.ow-card.war { border-color: var(--red); }
+.ow-card b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ow-card i { font-style: normal; font-variant-numeric: tabular-nums; }
+.ow-card .ow-bar, .ow-card small { grid-column: 1 / -1; }
+.ow-card.on small { color: var(--text); }
+.ow-bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,0.15); overflow: hidden; }
+.ow-bar > div { height: 100%; background: var(--blue); }
+.ow-bar.red > div { background: var(--red); }
+
+.ow-news { position: absolute; right: 8px; bottom: 12px; width: 290px; display: flex; flex-direction: column; gap: 4px; }
+.ow-note { background: var(--panel); border: 1px solid var(--edge); border-radius: 5px; padding: 4px 9px; cursor: pointer; transition: opacity 1s; }
+.ow-note:hover { border-color: var(--gold); opacity: 1 !important; }
+.ow-note.bad { background: rgba(84, 28, 22, 0.9); border-color: rgba(255, 122, 110, 0.5); }
+.ow-note.good { background: rgba(38, 58, 34, 0.9); border-color: rgba(170, 210, 130, 0.45); }
+.ow-note.urgent { border-color: var(--red); }
+.ow-note.old { opacity: 0.55; }
+
+.ow-help { position: absolute; right: 8px; top: 48px; width: 330px; padding: 12px 16px; }
+.ow-help h3 { margin: 0 0 4px; color: var(--gold); font-size: 17px; font-weight: 600; }
+.ow-help p { margin: 4px 0; }
+.ow-help em { font-style: normal; color: var(--gold); }
+.ow-help ul { margin: 6px 0; padding-left: 16px; }
+.ow-help li { margin: 4px 0; }
+.ow-keys { color: var(--muted); line-height: 1.7; }
+.ow-helpbtn { position: absolute; right: 8px; top: 8px; width: 30px; }
+
+.ow-panel { position: absolute; left: 8px; bottom: 12px; padding: 9px 14px; min-width: 300px; max-width: calc(100vw - 330px); }
+.ow-panel.above { bottom: 148px; }
+.ow-panel h3 { margin: 0 0 5px; font-size: 15px; font-weight: 600; display: flex; gap: 10px; align-items: baseline; }
+.ow-panel h3.blue { color: #9cc0ff; } .ow-panel h3.red { color: #ff9a90; } .ow-panel h3.free { color: #dcc58e; }
+.ow-comp { display: flex; gap: 12px; margin: 3px 0; font-variant-numeric: tabular-nums; }
+.ow-row { display: flex; gap: 5px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+.ow-row button { padding: 4px 9px; }
+.ow-row button small { margin-left: 5px; }
+.ow-row button.active small { color: var(--text); }
+button:disabled { opacity: 0.45; cursor: default; }
+.ow-battalions { left: 8px; right: 306px; pointer-events: none; bottom: 12px; }
+.ow-battalions .toolbar, .ow-battalions .cards { pointer-events: auto; align-self: flex-start; }
+.ow-battalions .cards { min-height: 0; max-height: 92px; }
+
+.ow-battalions .toolbar button:nth-child(6) { display: none; } /* 'select all' makes no sense across a whole realm */
+
+.ow-far > .labels { display: none; } /* battalion badges only near the ground */
+.ow-labels { position: absolute; inset: 0; overflow: hidden; }
+.ow-labels > * { position: absolute; left: 0; top: 0; white-space: nowrap; cursor: pointer; will-change: transform; }
+.ow-town { font-size: 13px; font-weight: 600; padding: 1px 6px; color: #f4ecd6; text-shadow: 0 0 3px #1a1208, 0 0 3px #1a1208, 0 1px 5px #1a1208; text-align: center; border-radius: 4px; }
+.ow-town small { color: #f4ecd6; margin-left: 5px; font-size: 11px; }
+.ow-town.cap { font-size: 16px; }
+.ow-town.blue { color: #b9d3ff; } .ow-town.red { color: #ffb5ab; }
+.ow-town:hover, .ow-town.on { background: rgba(28, 24, 20, 0.7); }
+.ow-town .ow-bar { height: 4px; margin-top: 2px; }
+.ow-plate { display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 4px; color: #fff; font-size: 12px; border: 1px solid rgba(255,255,255,0.45); box-shadow: 0 1px 5px rgba(0,0,0,0.5); }
+.ow-plate b { font-weight: 600; }
+.ow-plate i { font-style: normal; font-variant-numeric: tabular-nums; opacity: 0.9; }
+.ow-plate em { font-style: normal; color: #ffd76a; }
+.ow-plate.blue { background: #23509f; } .ow-plate.red { background: #9b2a20; }
+.ow-plate.on { border-color: #fff2a8; box-shadow: 0 0 0 1.5px #fff2a8, 0 1px 6px rgba(0,0,0,0.6); }
+.ow-plate:hover { filter: brightness(1.15); }
+.ow-battle { text-align: center; }
+.ow-battle span { display: block; width: 30px; height: 30px; line-height: 28px; font-size: 18px; margin: 0 auto 3px; border-radius: 50%; background: #3b1a12; color: #ffd76a; border: 2px solid #d8421a; }
+.ow-battle:hover span { background: #6b2a1a; }
+.ow-odds { width: 48px; height: 5px; border-radius: 2px; overflow: hidden; border: 1px solid rgba(20,14,8,0.7); box-sizing: content-box; }
+.ow-odds.vred { background: #c8382a; } .ow-odds.vfree { background: #c9b071; }
+.ow-odds > div { height: 100%; } .ow-odds.blue > div { background: #4f8af0; } .ow-odds.free > div { background: #c9b071; }
+
+@media (max-width: 1150px) {
+  .ow-top { gap: 10px; left: 8px; transform: none; font-size: 12px; }
+  .ow-list { width: 168px; }
+  .ow-news { width: 220px; font-size: 12px; }
+  .ow-battalions { right: 236px; }
+  .ow-panel { max-width: calc(100vw - 250px); min-width: 0; }
+}

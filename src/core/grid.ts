@@ -7,10 +7,13 @@ export class SpatialGrid {
   readonly start: Int32Array;
   readonly count: Int32Array;
   items: Int32Array;
+  /** Centre of the covered square (movable between rebuilds). */
+  ox = 0;
+  oz = 0;
 
-  constructor(cell: number, maxItems: number) {
+  constructor(cell: number, maxItems: number, readonly half = HALF) {
     this.cell = cell;
-    this.dim = Math.ceil((HALF * 2) / cell) + 1;
+    this.dim = Math.ceil((half * 2) / cell) + 1;
     this.start = new Int32Array(this.dim * this.dim + 1);
     this.count = new Int32Array(this.dim * this.dim);
     this.items = new Int32Array(maxItems);
@@ -18,8 +21,8 @@ export class SpatialGrid {
 
   cellOf(x: number, z: number) {
     const d = this.dim;
-    let cx = ((x + HALF) / this.cell) | 0;
-    let cz = ((z + HALF) / this.cell) | 0;
+    let cx = ((x - this.ox + this.half) / this.cell) | 0;
+    let cz = ((z - this.oz + this.half) / this.cell) | 0;
     if (cx < 0) cx = 0; else if (cx >= d) cx = d - 1;
     if (cz < 0) cz = 0; else if (cz >= d) cz = d - 1;
     return cz * d + cx;
@@ -51,11 +54,12 @@ export class SpatialGrid {
 
   /** Calls fn for every item in cells overlapping the square around (x,z). */
   query(x: number, z: number, r: number, fn: (i: number) => void) {
-    const d = this.dim, cell = this.cell;
-    const x0 = Math.max(0, ((x - r + HALF) / cell) | 0);
-    const x1 = Math.min(d - 1, ((x + r + HALF) / cell) | 0);
-    const z0 = Math.max(0, ((z - r + HALF) / cell) | 0);
-    const z1 = Math.min(d - 1, ((z + r + HALF) / cell) | 0);
+    const d = this.dim, cell = this.cell, H = this.half;
+    x -= this.ox; z -= this.oz;
+    const x0 = Math.max(0, ((x - r + H) / cell) | 0);
+    const x1 = Math.min(d - 1, ((x + r + H) / cell) | 0);
+    const z0 = Math.max(0, ((z - r + H) / cell) | 0);
+    const z1 = Math.min(d - 1, ((z + r + H) / cell) | 0);
     const start = this.start, items = this.items;
     for (let cz = z0; cz <= z1; cz++) {
       for (let cx = x0; cx <= x1; cx++) {

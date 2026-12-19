@@ -164,6 +164,8 @@ export class Battalion {
   charge = 0; // distance run since last contact (cavalry charge)
   moving = false;
   cx = 0; cz = 0; radius = 5;
+  /** Speed multiplier for controllers (a marching column moves faster than a battle line). */
+  pace = 1;
   /** Client-only UI state (never sent over the network). */
   selected = false;
   /** Free-form tag for controllers (front id, banner id, AI role...). */
@@ -239,7 +241,11 @@ export class Plan {
 
 interface PendingHit { t: number; team: number; bat: number; bld: number; dmg: number; type: number; splash: number; from: number; }
 
-export interface SimOptions { popCap: number; seed?: number; }
+export interface SimOptions {
+  popCap: number; seed?: number;
+  /** A world without bases, villages or sites: own terrain and one team per home (two or more). */
+  world?: { terrain: Terrain; homes: { x: number; z: number }[] };
+}
 
 const MELEE_REACH = [2.2, 1.4, 1.2, 1.6, 1.2];
 const FIGHTING_RANKS = [2, 1, 1, 1, 1]; // pikes fight two ranks deep
@@ -277,14 +283,15 @@ export class Sim {
   private villageTimer = 0;
 
   constructor(opts: SimOptions) {
-    this.terrain = new Terrain(opts.seed ?? 7);
+    this.terrain = opts.world?.terrain ?? new Terrain(opts.seed ?? 7);
     this.random = rng((opts.seed ?? 7) * 31 + 1);
     this.popCap = opts.popCap;
     this.scale = Math.max(1, Math.min(4, opts.popCap / 5000));
     this.batMul = this.scale >= 2 ? 2 : 1;
-    this.teams = BASE_SITES.map((s, i) => new Team(i, s.x, s.z, opts.popCap));
-    this.villages = VILLAGE_SITES.map((s) => new Village(s.x, s.z));
-    this.sites = EXPANSION_SITES.map((s, i) => new Site(i, s.x, s.z));
+    this.teams = (opts.world?.homes ?? BASE_SITES).map((s, i) => new Team(i, s.x, s.z, opts.popCap));
+    this.villages = opts.world ? [] : VILLAGE_SITES.map((s) => new Village(s.x, s.z));
+    this.sites = opts.world ? [] : EXPANSION_SITES.map((s, i) => new Site(i, s.x, s.z));
+    if (opts.world) return;
     for (const t of this.teams) {
       t.armsScale = this.scale;
       const base = this.addBase(t, t.baseX, t.baseZ, t.fdx, t.fdz, true, -1);
@@ -997,14 +1004,16 @@ export class Sim {
     }
   }
 
+  /** How fast the ground lets formations move (1 = open field). */
+  protected goAt(x: number, z: number) { return 1 - this.terrain.forestAt(x, z) * 0.45; }
+
   private move(b: Battalion, dt: number) {
     const dx = b.tx - b.ax, dz = b.tz - b.az;
     const d = Math.hypot(dx, dz);
     b.moving = d > 0.05;
     if (!b.moving) return;
-    const forest = this.terrain.forestAt(b.ax, b.az);
     const mods = this.teams[b.team].mods;
-    let spd = UNIT_STATS[b.type].speed * mods.speed * mods.speedT[b.type] * 0.92 * (1 - forest * 0.45);
+    let spd = UNIT_STATS[b.type].speed * mods.speed * mods.speedT[b.type] * 0.92 * this.goAt(b.ax, b.az) * b.pace;
     if (b.melee >= 0) spd *= 0.25; // shoving
     const s = Math.min(d, spd * dt);
     b.ax += (dx / d) * s;

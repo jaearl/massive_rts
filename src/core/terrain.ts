@@ -27,7 +27,7 @@ function valueNoise(x: number, z: number, seed: number) {
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
-function fbm(x: number, z: number, seed: number, oct = 4) {
+export function fbm(x: number, z: number, seed: number, oct = 4) {
   let amp = 1, freq = 1, sum = 0, norm = 0;
   for (let i = 0; i < oct; i++) {
     sum += valueNoise(x * freq, z * freq, seed + i * 17) * amp;
@@ -62,20 +62,26 @@ export const VILLAGE_SITES: Site[] = [
   { x: -330, z: -330 }, { x: 330, z: 330 },
 ];
 
+/** Build another land than the default 900 m battlefield: coarser grid, bigger margin, own shape. */
+export interface TerrainShape { extent?: number; res?: number; /** Writes `heights` and `forest` (n x n each). */ fill(t: Terrain): void; }
+
 /** Heightmap + forest map covering the play area plus a water margin. */
 export class Terrain {
-  readonly extent = HALF + 110; // half-size of the rendered terrain
-  readonly res = 2;
+  readonly extent: number; // half-size of the rendered terrain
+  readonly res: number;
   readonly n: number;
   readonly heights: Float32Array;
   readonly forest: Float32Array;
   readonly waterLevel = -1.2;
 
-  constructor(seed = 7) {
+  constructor(seed = 7, shape?: TerrainShape) {
+    this.extent = shape?.extent ?? HALF + 110;
+    this.res = shape?.res ?? 2;
     this.n = Math.floor((this.extent * 2) / this.res) + 1;
     const n = this.n;
     this.heights = new Float32Array(n * n);
     this.forest = new Float32Array(n * n);
+    if (shape) { shape.fill(this); return; }
     const flats: { x: number; z: number; r: number; w: number }[] = [
       ...BASE_SITES.map((s) => ({ ...s, r: 75, w: 1 })),
       ...EXPANSION_SITES.map((s) => ({ ...s, r: 55, w: 1 })),
@@ -175,7 +181,7 @@ export class Terrain {
       }
       prev = t;
       t += Math.max(0.5, (y - h) * 0.5);
-      if (t > 5000) break;
+      if (t > Math.max(5000, this.extent * 6)) break;
     }
     return null;
   }

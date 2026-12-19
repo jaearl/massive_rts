@@ -154,7 +154,7 @@ export class RealisticScene extends Scene3D {
     this.sun.shadow.normalBias = 0.06; // a large normal bias eats the long shadows of a low sun
 
     this.land = makeTextures(r);
-    this.data = makeLandData(this.sim.terrain, this.sim.villages);
+    this.data = this.makeLand();
     this.timeU = { value: 0 };
     this.grass = null;
     this.tiles = [];
@@ -243,6 +243,12 @@ export class RealisticScene extends Scene3D {
     this.applyLight(this.weather);
   }
 
+  /** Terrain textures for the shaders (subclasses with another world add their own marks). */
+  protected makeLand(): LandData { return makeLandData(this.sim.terrain, this.sim.villages); }
+
+  /** Tree planting: spacing (m), cap, map tiles per side and size. */
+  protected treeSpec() { return { step: 3.4, max: 12000, tiles: 12, size: 1 }; }
+
   /** 0 = golden clear evening, 1 = grey overcast morning (blends over about two seconds). */
   setWeather(w: number) {
     this.weatherTarget = w > 0.5 ? 1 : 0;
@@ -328,21 +334,21 @@ export class RealisticScene extends Scene3D {
   protected trees() {
     if (this.style === 'voxel') { this.tiles = []; return super.trees(); }
     const group = new THREE.Group();
-    const t = this.sim.terrain, r = rng(11), ext = t.extent;
+    const t = this.sim.terrain, r = rng(11), ext = t.extent, spec = this.treeSpec();
     const spots: number[] = [];
-    for (let z = -ext; z < ext; z += 3.4) {
-      for (let x = -ext; x < ext; x += 3.4) {
+    for (let z = -ext; z < ext; z += spec.step) {
+      for (let x = -ext; x < ext; x += spec.step) {
         const px = x + (r() - 0.5) * 3, pz = z + (r() - 0.5) * 3;
         const f = t.forestAt(px, pz);
         if (f < 0.12 || r() > f * 1.1) continue;
         const h = this.heightAt(px, pz);
         if (h < t.waterLevel + 0.6) continue;
         spots.push(px, pz, h);
-        if (spots.length > 3 * 12000) break;
+        if (spots.length > 3 * spec.max) break;
       }
     }
     // trees go into map tiles: off-screen tiles are skipped in the main and shadow passes, far tiles use the cheap model
-    const TILES = 12, size = (ext * 2) / TILES;
+    const TILES = spec.tiles, size = (ext * 2) / TILES;
     const byTile: number[][] = Array.from({ length: TILES * TILES }, () => []);
     for (let k = 0; k < spots.length; k += 3) {
       const ti = Math.min(TILES - 1, Math.floor((spots[k] + ext) / size)), tj = Math.min(TILES - 1, Math.floor((spots[k + 1] + ext) / size));
@@ -375,7 +381,7 @@ export class RealisticScene extends Scene3D {
           return m;
         });
         ks.forEach((k, n) => {
-          const sz = (s === 1 ? 0.8 : 0.75) + r() * 0.55;
+          const sz = ((s === 1 ? 0.8 : 0.75) + r() * 0.55) * spec.size;
           q.setFromAxisAngle(up, r() * 6.28);
           sc.set(sz * (0.9 + r() * 0.2), sz * (0.85 + r() * 0.3), sz * (0.9 + r() * 0.2));
           m4.compose(p.set(spots[k], spots[k + 2], spots[k + 1]), q, sc);
