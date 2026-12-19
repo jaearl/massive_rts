@@ -12,6 +12,8 @@ import { RTSCamera } from './ui/camera';
 import { HUD, compositionPanel, el, upgradePanel } from './ui/hud';
 import { startLoop } from './ui/loop';
 import { bannerTop } from './render/effects';
+import type { Look } from './looks/types';
+import { installBench } from './ui/bench';
 
 const game = new Game({ popCap: 20000 });
 const world = game.sim;
@@ -19,7 +21,11 @@ const world = game.sim;
 const aiLevel = AI_LEVELS[new URLSearchParams(location.search).get('ai') ?? ''] ? new URLSearchParams(location.search).get('ai')! : 'normal';
 const ai = new AIController(world, 1, 1, levelParams(aiLevel));
 const container = el('div', 'viewport', document.body);
-const view = new Scene3D(game, container, 'lowpoly');
+// alternative renderers ("looks") live in src/looks/<name>/index.ts; pick one with ?look=<name>
+const LOOKS = Object.fromEntries(Object.entries(import.meta.glob<{ default: Look }>('./looks/*/index.ts', { eager: true }))
+  .map(([path, mod]) => [path.split('/')[2], mod.default]));
+const lookName = new URLSearchParams(location.search).get('look') ?? '';
+const view: Scene3D = LOOKS[lookName] ? LOOKS[lookName].make(game, container) : new Scene3D(game, container, 'lowpoly');
 const me = world.teams[0];
 const cam = new RTSCamera(view.camera, view.renderer.domElement, (me.baseX + me.rallyX) / 2, (me.baseZ + me.rallyZ) / 2, -Math.PI / 4, (x, z) => view.heightAt(x, z));
 cam.dist = 190;
@@ -28,6 +34,7 @@ cam.dist = 190;
 (window as any).cam = cam;
 (window as any).view = view;
 (window as any).ai = ai;
+installBench(game, ai, view, cam);
 const lines = new LineBatch((x, z) => view.heightAt(x, z));
 view.overlay.add(lines.mesh);
 
@@ -62,6 +69,15 @@ const hud = new HUD(game, {
   sel.title = AI_LEVELS[aiLevel].about;
   sel.onchange = () => { const q = new URLSearchParams(location.search); q.set('ai', sel.value); location.search = q.toString(); };
   sel.onkeydown = (e) => e.stopPropagation();
+  if (Object.keys(LOOKS).length) {
+    const lr = el('div', 'ai-pick', hud.left);
+    lr.append('Look: ');
+    const ls = el('select', '', lr) as HTMLSelectElement;
+    ls.add(new Option('Standard', '', false, !LOOKS[lookName]));
+    for (const [k, L] of Object.entries(LOOKS)) { const o = new Option(L.name, k, false, k === lookName); o.title = L.about; ls.add(o); }
+    ls.onchange = () => { const q = new URLSearchParams(location.search); if (ls.value) q.set('look', ls.value); else q.delete('look'); location.search = q.toString(); };
+    ls.onkeydown = (e) => e.stopPropagation();
+  }
 }
 const updateComposition = compositionPanel(hud.left, world, 0);
 const updateUpgrades = upgradePanel(hud.left, world, 0);

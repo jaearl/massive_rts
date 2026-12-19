@@ -46,41 +46,41 @@ export class Scene3D {
   style: Style;
   shadows = true;
 
-  private sun: THREE.DirectionalLight;
-  private dyn = new THREE.Group();
-  private mat = teamMaterial();
-  private unitMeshes: THREE.InstancedMesh[] = [];
+  protected sun: THREE.DirectionalLight;
+  protected dyn = new THREE.Group();
+  protected mat = teamMaterial();
+  protected unitMeshes: THREE.InstancedMesh[] = [];
   /** Low-detail soldiers for those far from the camera (no shadows). */
-  private unitLow: THREE.InstancedMesh[] = [];
-  private frustum = new THREE.Frustum();
-  private projView = new THREE.Matrix4();
-  private bldMeshes: THREE.InstancedMesh[] = [];
-  private arrows!: THREE.InstancedMesh;
-  private stones!: THREE.InstancedMesh;
-  private corpses!: THREE.InstancedMesh;
-  private builderMesh!: THREE.InstancedMesh;
-  private corpseData: Float32Array; // x, z, yaw, time, team
-  private corpseHead = 0;
-  private flags: THREE.InstancedMesh | null = null;
-  private rings: THREE.Mesh[] = [];
-  private teamCol = TEAM_COLORS.map(lin);
-  private teamSel = TEAM_COLORS.map((c) => lin(c).lerp(new THREE.Color(1, 1, 0.75), 0.55));
-  private tmpM = new THREE.Matrix4();
-  private tmpQ = new THREE.Quaternion();
-  private tmpV = new THREE.Vector3();
-  private zAxis = new THREE.Vector3(0, 0, 1);
-  private time = 0;
+  protected unitLow: THREE.InstancedMesh[] = [];
+  protected frustum = new THREE.Frustum();
+  protected projView = new THREE.Matrix4();
+  protected bldMeshes: THREE.InstancedMesh[] = [];
+  protected arrows!: THREE.InstancedMesh;
+  protected stones!: THREE.InstancedMesh;
+  protected corpses!: THREE.InstancedMesh;
+  protected builderMesh!: THREE.InstancedMesh;
+  protected corpseData: Float32Array; // x, z, yaw, time, team
+  protected corpseHead = 0;
+  protected flags: THREE.InstancedMesh | null = null;
+  protected rings: THREE.Mesh[] = [];
+  protected teamCol = TEAM_COLORS.map(lin);
+  protected teamSel = TEAM_COLORS.map((c) => lin(c).lerp(new THREE.Color(1, 1, 0.75), 0.55));
+  protected tmpM = new THREE.Matrix4();
+  protected tmpQ = new THREE.Quaternion();
+  protected tmpV = new THREE.Vector3();
+  protected zAxis = new THREE.Vector3(0, 0, 1);
+  protected time = 0;
   readonly fx: Effects;
-  private water!: THREE.Mesh;
-  private treeMesh!: THREE.Group;
-  private skyC = new THREE.Color(SKY);
-  private tableC = new THREE.Color(TABLE);
-  private waterC = new THREE.Color(0x3f7fa6);
-  private inkC = new THREE.Color(0x7d9590);
+  protected water!: THREE.Mesh;
+  protected treeMesh!: THREE.Group;
+  protected skyC = new THREE.Color(SKY);
+  protected tableC = new THREE.Color(TABLE);
+  protected waterC = new THREE.Color(0x3f7fa6);
+  protected inkC = new THREE.Color(0x7d9590);
   heightAt: (x: number, z: number) => number;
 
-  private sim: Sim;
-  private view: Soldiers;
+  protected sim: Sim;
+  protected view: Soldiers;
 
   constructor(game: Game, container: HTMLElement, style: Style) {
     this.sim = game.sim;
@@ -133,7 +133,7 @@ export class Scene3D {
     this.sun.castShadow = on;
   }
 
-  private buildStyle() {
+  protected buildStyle() {
     for (const c of [...this.dyn.children]) {
       this.dyn.remove(c);
       c.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
@@ -193,7 +193,7 @@ export class Scene3D {
     this.buildVillages();
   }
 
-  private lowpolyTerrain() {
+  protected lowpolyTerrain() {
     const t = this.sim.terrain, step = 4, ext = t.extent;
     const n = Math.floor((ext * 2) / step);
     const pos: number[] = [], col: number[] = [];
@@ -227,7 +227,7 @@ export class Scene3D {
     return m;
   }
 
-  private voxelTerrain() {
+  protected voxelTerrain() {
     const t = this.sim.terrain, cell = 4, ext = t.extent;
     const n = Math.floor((ext * 2) / cell);
     const r = rng(5);
@@ -255,7 +255,7 @@ export class Scene3D {
     return mesh;
   }
 
-  private groundColor(c: THREE.Color, x: number, z: number, h: number, noise: number) {
+  protected groundColor(c: THREE.Color, x: number, z: number, h: number, noise: number) {
     const t = this.sim.terrain;
     const f = t.forestAt(x, z);
     const edge = Math.max(Math.abs(x), Math.abs(z));
@@ -274,7 +274,7 @@ export class Scene3D {
     c.multiplyScalar(0.92 + noise * 0.16);
   }
 
-  private trees() {
+  protected trees() {
     const t = this.sim.terrain, r = rng(11), ext = t.extent;
     const spots: number[] = [];
     for (let z = -ext; z < ext; z += 3.4) {
@@ -318,7 +318,7 @@ export class Scene3D {
     return group;
   }
 
-  private buildVillages() {
+  protected buildVillages() {
     const w = this.sim, style = this.style;
     const houses = instanced(houseGeometry(style), w.villages.length, this.mat);
     houses.count = w.villages.length;
