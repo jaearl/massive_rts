@@ -4,7 +4,7 @@ A medieval RTS for very large armies (up to 20,000 soldiers per side), built aro
 - Composition sliders decide what your army is made of; the base builds and organises itself to match, and units are trained automatically.
 - You command numbered battalions: select them, right-drag a line to set the formation's width and facing, and pick a stance.
 - Kills pay out a small gold bounty.
-- Low-poly 3D (V switches to a voxel look).
+- Realistic 3D by default, all textures and models generated in code (V switches to a voxel look).
 
 The earlier Fronts and Doctrine & Banners prototypes are set aside in `archive/` and are no longer built.
 
@@ -191,6 +191,16 @@ It can also:
 
 **Code.** `src/lab/` holds `scenarios.ts`, `run.ts` (stepping, metrics, replay frames), `cli.ts` and `viewer.ts`. `tools/lab.mjs` bundles the lab for Node with esbuild. Output goes to `lab-out/`.
 
+## Looks
+
+The game opens in the **Realistic** look (`src/looks/realistic/`). Other looks are in the "Look:" menu, or use `?look=<folder>`; `?look=standard` is the plain low-poly renderer.
+
+Realistic has two weathers:
+- **Y** switches between golden evening and grey morning. `&weather=grey` starts in grey.
+- **N** turns the rain on or off in grey morning. `&rain=0` starts without it.
+
+Its detail levels scale with the viewport height, so full-screen costs more than a small window. To measure a look, run `await benchPrepare(780, 20000)` in the browser console until it reports `done`, then `await benchMeasure()`.
+
 ## Battlefield visuals
 
 Everything here works per battalion or as a single ground texture, never per soldier. In `src/render/effects.ts` it costs under 1 ms a frame in a late-game battle with 20k soldiers.
@@ -216,7 +226,7 @@ Everything here works per battalion or as a single ground texture, never per sol
 
 See the numbers under "Scale" above. The sim runs at 20 ticks per second, and rendering interpolates between ticks.
 
-**Rendering cost at scale.** Each frame draws only the soldiers inside the view, with a 4 m margin. Soldiers far from the camera use a low-detail model:
+**Rendering cost at scale (Standard look).** Each frame draws only the soldiers inside the view, with a 4 m margin. Soldiers far from the camera use a low-detail model:
 - about 40% of the triangles;
 - no shadow;
 - used beyond 0.24 × the viewport height in metres, roughly where a soldier is under 10 px tall.
