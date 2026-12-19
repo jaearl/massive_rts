@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI lab</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; display: flex; height: 100vh; font: 12px/1.4 system-ui, sans-serif; background: #111613; color: #d8dcd4; overflow: hidden; }
+    #map { flex: 1; min-width: 0; position: relative; }
+    #map canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+    #hud { position: absolute; left: 10px; top: 8px; pointer-events: none; font-size: 13px; text-shadow: 0 1px 2px #000; }
+    #side { width: 360px; display: flex; flex-direction: column; border-left: 1px solid #2a332c; background: #171d19; }
+    section { padding: 8px 10px; border-bottom: 1px solid #2a332c; }
+    h3 { margin: 0 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #8fa092; }
+    label { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; }
+    input[type=text], input[type=number], select { background: #0e1310; color: inherit; border: 1px solid #334036; border-radius: 3px; padding: 3px 5px; font: inherit; }
+    input[type=text] { width: 100%; margin-top: 3px; font-family: ui-monospace, monospace; }
+    button { background: #2c3a30; color: inherit; border: 1px solid #405244; border-radius: 3px; padding: 3px 9px; font: inherit; cursor: pointer; }
+    button:hover { background: #374a3c; }
+    button.primary { background: #3d6b4a; border-color: #4f8a5f; }
+    .row { display: flex; gap: 6px; align-items: center; margin-top: 5px; flex-wrap: wrap; }
+    #timeline { width: 100%; }
+    #trace { flex: 1; overflow-y: auto; padding: 4px 0; font-family: ui-monospace, monospace; font-size: 11px; }
+    #trace div { padding: 1px 10px; cursor: pointer; white-space: pre-wrap; }
+    #trace div:hover { background: #222b25; }
+    #trace div.future { opacity: .35; }
+    #trace .t0 { color: #9cc3ff; } #trace .t1 { color: #ffaa9c; }
+    #info { font-family: ui-monospace, monospace; font-size: 11px; white-space: pre-wrap; min-height: 3em; }
+    #chart { width: 100%; height: 80px; display: block; }
+    .muted { color: #7c897f; }
+    details summary { cursor: pointer; color: #8fa092; }
+  </style>
+</head>
+<body>
+  <div id="map"><canvas id="cv"></canvas><div id="hud"></div></div>
+  <div id="side">
+    <section>
+      <h3>Scenario</h3>
+      <div class="row">
+        <select id="scenario"></select>
+        <label>seed <input id="seed" type="number" value="1" style="width:55px" /></label>
+        <button id="run" class="primary">Run</button>
+      </div>
+      <div class="muted" id="about" style="margin-top:4px"></div>
+      <div class="row" style="display:block">options <input id="opts" type="text" placeholder="army=40,def=12" /></div>
+      <div class="row" style="display:block">AI params, team under test <input id="params" type="text" placeholder="siegeEdge=1.3,flank=0" /></div>
+      <div class="row" style="display:block">AI params, other team <input id="params2" type="text" placeholder="(defaults)" /></div>
+      <details><summary>all AI params</summary><div id="paramList" class="muted" style="font-family:ui-monospace,monospace;font-size:11px;white-space:pre"></div></details>
+      <div class="row"><label>replay file <input id="file" type="file" accept=".json" style="width:190px" /></label></div>
+    </section>
+    <section>
+      <div class="row">
+        <button id="play">❚❚</button>
+        <button id="stepb" title="back one frame">◀</button>
+        <button id="stepf" title="forward one frame / 10 ticks">▶</button>
+        <select id="speed">
+          <option value="0.5">½×</option><option value="1">1×</option><option value="2">2×</option><option value="4" selected>4×</option>
+          <option value="8">8×</option><option value="16">16×</option><option value="64">64×</option><option value="max">max</option>
+        </select>
+        <span id="clock" class="muted"></span>
+      </div>
+      <input id="timeline" type="range" min="0" max="0" value="0" />
+      <div class="row">
+        <label><input id="shapes0" type="checkbox" checked />AI 0 plans</label>
+        <label><input id="shapes1" type="checkbox" checked />AI 1 plans</label>
+        <label><input id="orders" type="checkbox" />orders</label>
+      </div>
+      <canvas id="chart"></canvas>
+    </section>
+    <section><h3>Selected</h3><div id="info" class="muted">click a battalion</div></section>
+    <section style="padding-bottom:4px"><h3>AI decisions <span class="muted">(click to jump)</span></h3></section>
+    <div id="trace"></div>
+  </div>
+  <script type="module" src="/src/lab/viewer.ts"></script>
+</body>
+</html>

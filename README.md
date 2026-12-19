@@ -1,0 +1,228 @@
+# Massive RTS: Battalions
+
+A medieval RTS for very large armies (up to 20,000 soldiers per side), built around **meta controls**:
+- Composition sliders decide what your army is made of; the base builds and organises itself to match, and units are trained automatically.
+- You command numbered battalions: select them, right-drag a line to set the formation's width and facing, and pick a stance.
+- Kills pay out a small gold bounty.
+- Low-poly 3D (V switches to a voxel look).
+
+The earlier Fronts and Doctrine & Banners prototypes are set aside in `archive/` and are no longer built.
+
+## Run
+
+```powershell
+npm install
+npm run dev
+```
+
+Open http://localhost:5173. `npm run build` writes a static build to `dist/`.
+
+## Mechanics
+
+**Builders**
+- Each keep trains builders for 40 gold each: 4 at the main base and 2 at an expansion, with more in big games (12 and 6 at 20k pop).
+- The base only *plans* buildings (a faint outline on the ground; the HUD counts them as "planned"). Nothing is placed until a builder walks there and breaks ground, and after that it rises only while builders work on it (up to 3 per site, each extra one helps a little less).
+- Plans with enemy troops standing on them are dropped and refunded.
+- When nothing is being built, builders repair damaged buildings.
+- The base only opens as many construction sites as it has builders. With no builders, nothing new gets built (the HUD says so) until the keep trains more.
+- Builders run away from enemies that come within 22 m. Enemy soldiers who reach them kill them (15 gold bounty), and the keep trains replacements.
+- Founding a base needs at least one builder: the 2 nearest builders walk over from your other bases as settlers. The keep doesn't exist until they arrive and start it. If enemies take the site first, the base is abandoned and the 700 gold refunded.
+
+**Upgrades**
+- Every unit type has three upgrades (left panel), researched once a building of that type stands, for example Tower Shields (swordsmen take 30% less arrow damage) or Couched Lances (cavalry charges hit 50% harder).
+- One upgrade per unit type researches at a time. If you are short of gold, clicking an upgrade saves up for it (training holds back the cost); click again to cancel. Costs grow with game size (900–1,350 gold at 5k pop, 8× that at 20k).
+- The AI researches for the unit types it fields most, favouring counters (Tower Shields against lots of archers, Hedgehog Drill against cavalry). From Normal up it only buys upgrades it can afford outright: saving up holds back training, and in tests that cost more than the upgrades were worth.
+- The old automatic arms upgrade still spends large surpluses.
+
+**The AI**
+- **Difficulty:** pick the opponent at the top of the left panel (or `?ai=easy|normal|hard|brutal` in the URL); changing it restarts the match. Normal is the default.
+  - **Easy:** slower to react, no raids, flanking or encirclement, holds back its army to save up for upgrades, and fights to the death.
+  - **Normal:** counters your mix and retreats from lost fights, but doesn't raid or flank.
+  - **Hard:** everything below.
+  - **Brutal:** Hard with 30% more income (a cheat).
+  - In AI-vs-AI matches each level beats the one below: Normal beat Easy 26–2, Hard beat Normal 27–1 and Brutal beat Hard 28–0, over 14 maps with sides swapped.
+- It weighs local strength before committing: it attacks only with an army that matters and isn't walking into a bigger one. If it's beaten or badly outnumbered, it falls back to regroup.
+- An enemy army near its attack force is its first target. If that army is too strong, it holds a defensive line at home instead.
+- Otherwise it attacks the most valuable, weakly defended target: keeps under construction, expansions and villages. It goes for the main base only when clearly winning.
+- It marches in a battle line, halts short of the target so the whole line arrives together, then attacks.
+- **It surrounds bases.** Near an enemy base, with a clear edge over the defenders (but not an overwhelming one, when it just rolls over them), it splits its attack into 3 or 4 groups. One group holds the side it came from, and the others march round the outside to the flanks and rear. Every group closes in on the keep at once when all are in place, after a time limit, or as soon as any group gets caught in a fight, so no group is beaten on its own. Catapults stay with the main group, and reinforcements join it at a meeting point.
+- Its cavalry swings round the flanks into enemy archers and siege once the lines meet.
+- When a base is in real danger, it recalls its field army. It counts enemies within 180 m of a main base, so it sees an attack coming rather than only once it's inside.
+- Cavalry raiders hunt enemy builders and unfinished buildings, and run from fights they can't win.
+- It expands to sites that are near its own main base and far from the enemy's.
+- It builds more troops when behind on army and invests in its economy when well ahead.
+- In AI-vs-AI tests at 20k, matches end in about 20–36 minutes.
+
+**Rally point**
+- Press **R** at the cursor, or use the Rally point button and click the ground. Finished battalions then march there and line up instead of waiting at their base. **Shift+R** (or right-clicking the button) clears it.
+
+**Veterancy**
+- Battalions rank up from kills: Blooded, Veterans and Elite at 0.5×, 1.5× and 3× a full battalion's size in kills.
+- Each rank adds 8% damage and health and shows as ★ on the battalion's card and label.
+- Merged battalions keep the higher rank.
+
+## Architecture: battalion-level combat (multiplayer-ready)
+
+The game is split the way a client/server multiplayer game would be:
+
+- **`src/core/sim.ts`: authoritative simulation (would run on the server).** It knows only battalions: soldier count, anchor, facing, width, orders and stance. It works out combat per battalion:
+  - **Melee:** happens when two formation rectangles touch. Damage depends on how many soldiers fit along the contact edge (pikes fight two ranks deep), unit-type counters, flank and rear bonuses (×1.5 and ×2), and a one-off cavalry charge hit.
+  - **Volleys:** archers and siege fire volleys. Hits scale with distance and how tightly packed the target is, and land after the projectile's flight time.
+  - **Everything else:** towers, the economy, the self-building base, villages and rewards.
+
+  Each tick it emits a small list of events: spawn, death, volley, gone.
+- **`src/core/soldiers.ts`: visual soldiers (each client, never networked).** It places, animates and removes individual soldiers to match the battalion state and events. It also matches the authoritative soldier count every tick, so a client that drops events (or joins late) catches up from state alone.
+- **`src/core/net.ts`: wire format.** It encodes a binary snapshot (20 bytes per battalion, plus buildings and villages) and sizes the events. `NetMeter` measures real bytes per second, shown at the top-left of the screen. No transport is connected yet.
+- **`src/core/game.ts`:** runs both halves locally for single-player.
+
+Measured in a 4,600-soldier battle (78 battalions):
+- Snapshots: 1.3–2 KB at 4 per second.
+- Total server-to-client traffic: about 5.5–8 KB/s, including events.
+- Simulation cost: 0.43 ms per tick, down from about 4 ms when every soldier was simulated.
+- The soldier visuals cost about 2.5 ms per tick on the client.
+## Balance (Battalions)
+
+How the unit types counter each other:
+
+- **Pikes** stop cavalry.
+- **Cavalry** runs down swords, archers and catapults.
+- **Swords** beat pikes and carry shields, so arrows do 30% less to them.
+- **Archers** lose every head-on fight, but behind a melee line they decide battles.
+- **Catapults** break buildings.
+
+Measured with equal-cost armies:
+
+- Every single-type army loses to the default mix (all-sword only narrowly).
+- Infantry plus archers beats the plain mix.
+- Melee is resolved simultaneously, and turn order alternates each tick, so neither team moves first.
+- The map is mirrored between the two bases.
+
+Pacing, from AI-vs-AI matches:
+
+- Armies fill up by about 10–15 minutes.
+- Matches end in 20–33 minutes.
+
+Other mechanics:
+
+- **Arms upgrades:** gold the base can't spend on production buys an automatic Arms upgrade, up to 10 times (+6% hp and damage each).
+- **Extra producers:** surplus gold also makes the base build more production buildings until the population cap is near.
+
+Controls added in this pass:
+
+- **Mixed selections:** right-dragging forms a battle line: melee on the drag, archers behind, cavalry on the flanks, catapults at the back. Hold Alt for a single plain line.
+- **F:** re-forms the selection where it stands.
+- **R:** sets a rally point that new battalions march to. Press R at the base to clear it.
+- **Ctrl+click a card:** selects every battalion of that type.
+## Scale: 20k per side (Battalions)
+
+Battalions runs at a population cap of 20,000 per side.
+
+**The map** is 900 m (was 600) and has 13 villages. It also has 6 mirrored expansion sites, shown as dashed rings.
+
+**Expansion bases**
+- To found one, move troops onto a site with no enemies within 50 m and press **T** (700 gold).
+- A keep goes up over 30 s. After that, the self-building base grows across all your bases: each picks the nearest free slot, so expansions fill in alongside the main base.
+- Every extra base allows more farms, producers and towers.
+- You lose when your last keep falls.
+- The AI expands too, to up to 4 bases.
+
+**Scaling**
+- In big games, income and training batch sizes grow with the population cap (`Sim.scale`, up to 4×).
+- Battalions are twice as big: 192 pikes, 160 swords, 128 archers, 80 cavalry and 12 catapults.
+- Idle half-empty battalions of the same type standing near each other merge automatically.
+- Lines too short for the selection wrap into several rows, so big armies form deep battle lines instead of thin columns.
+
+**Soldier motion**
+- Soldiers steer toward slots on a smoothed copy of their battalion's position and facing, with eased velocity. They don't snap or overshoot.
+- Soldiers only push each other apart where two formation rectangles actually overlap.
+- Settled formations skip the per-soldier update entirely.
+
+Measured with 39,000 soldiers in a full battle (in-app browser):
+- 54–56 fps.
+- The battalion simulation costs about 2 ms per tick. Soldier visuals cost about 3 ms per tick when idle and 10–14 ms in heavy melee.
+## AI lab
+
+Tools for tuning the army AI fast, without playing a match each time.
+
+**Headless runs.** `npm run lab -- <scenario>` runs a ready-made situation in Node, several seeds in parallel. A 6-minute siege takes about a second. Each run prints its outcome, a score and the metrics that matter for army control.
+
+```
+npm run lab -- list                                  scenarios, options, every AI param
+npm run lab -- siege --seeds 1-10                    10 seeds with the current AI
+npm run lab -- siege --b siege=0                     compare a variant seed by seed (B - A)
+npm run lab -- field --vs --b flank=0                head to head, sides swapped per seed
+npm run lab -- defend --seeds 3 --trace              print every AI decision
+npm run lab -- siege --opt army=50,def=10 --replay   save replays for the viewer
+```
+
+**Scenarios.** Each one starts mid-game, with the economy frozen unless you pass `--opt econ=1`:
+
+- **siege:** an AI army attacks a built-up base with towers and a home guard.
+- **field:** two equal armies meet in the open.
+- **defend:** the AI holds its base against a scripted attack while part of its army is away.
+- **match:** a whole game from the start, about a minute each.
+
+**Tuning knobs.** The army AI's numbers are in `DEFAULT_AI` (`src/core/ai.ts`): wave thresholds, retreat odds, siege ring, arm count, flanking and so on. You can override any of them with `--a` or `--b`.
+
+**Metrics.**
+- `cover`: how much of the circle round the keep the attackers cover, in degrees (360 = fully surrounded).
+- `idle`: the share of the wave standing around doing nothing.
+- `lossFrac`: the share of each army lost.
+- `assaultAt`: when the joint assault began.
+
+**Viewer.** With `npm run dev` running, open http://localhost:5173/lab.html. It shows a top-down map with:
+- battalions, colored by team and role (wave battalions solid);
+- AI decisions drawn on the map: target, siege ring, each arm's route, meeting point;
+- the decision log (click an entry to jump to that moment);
+- a strength chart.
+
+It can also:
+- run any scenario live at ½× to max speed, or play a replay saved with `--replay` (`?replay=/lab-out/...json`);
+- scrub back, step frame by frame, pan and zoom, and click a battalion to see its role, state and current order.
+
+**Skill levels in the lab.** `--a @hard`, `--b @easy,think=3` and so on use a level's preset as a starting point. Test the ladder with `npm run lab -- match --vs --a @hard --b @normal`.
+
+**What tuning found so far** (full matches, 16 per test, sides swapped):
+- Saving up for upgrades was the biggest weakness. The AI with it lost 16–0 to the same AI that buys only what it can afford.
+- Slower reactions (deciding every 6 s instead of 2 s) lost 3–13. Waiting for a bigger edge before attacking lost 0–16.
+- Raids, the counter-mix, expanding and flanking each won 10–12 of 16. Retreat and recall thresholds made no difference.
+- In the siege scenario, encircling first lost to a plain assault on 10 of 10 seeds, because the first group in place fought alone. Converging as soon as any group is in a fight fixed it: keep taken in 140 s instead of 183 s, with fewer losses.
+- With two evenly matched AIs, the map and side decide most matches, so small changes show up as 8–8. Use more seeds, or the short scenarios, for fine tuning.
+
+**Code.** `src/lab/` holds `scenarios.ts`, `run.ts` (stepping, metrics, replay frames), `cli.ts` and `viewer.ts`. `tools/lab.mjs` bundles the lab for Node with esbuild. Output goes to `lab-out/`.
+
+## Battlefield visuals
+
+Everything here works per battalion or as a single ground texture, never per soldier. In `src/render/effects.ts` it costs under 1 ms a frame in a late-game battle with 20k soldiers.
+
+- **Banners.** Every battalion carries a standard in team colours, with an emblem for its type (pike, swords, bow, horseshoe, stone). It gains gold trim once the battalion ranks up, shakes in melee, and leans over as the battalion is cut below 40%. Banners grow as you zoom out so they stay readable.
+- **Dust.** Marching columns raise dust, cavalry far more than foot. Melee lines throw up churned dirt and sparks. Damaged buildings smoke, destroyed ones collapse in a cloud, and catapult stones burst on impact.
+- **The ground remembers.** A 512×512 wear map over the playable area records three things:
+  - traffic, which wears roads where armies and builders keep walking;
+  - fighting and deaths, which churn the ground to mud;
+  - fire, which leaves scorch marks and craters.
+  Grass slowly grows back: unused roads fade over about 20 minutes, mud over about 8 and scorch over about 40.
+- **War table.** Zoom far out (camera distance above about 380 m, fully at 560 m) and the map turns to parchment with contour lines, on a wooden table. Soldiers and trees give way to team-coloured tokens the size of each formation, with the banner pinned on top. Your orders show as curved painted arrows, one per group heading the same way and thicker for more men; attack orders are in red ink.
+
+## Code map
+
+- `src/core/ai.ts`: the computer opponent. It uses the same sliders and orders a player has, counters the player's mix, captures villages and attacks in waves.
+- `src/core/tactics.ts`: `formArmy` builds a battle line: melee in front, archers behind, cavalry on the flanks, siege at the back.
+- `src/core/terrain.ts`, `src/core/grid.ts`: the heightmap and forest map, and a uniform spatial grid (counting sort).
+- `src/render/scene3d.ts`, `src/render/models.ts`: the instanced 3D renderer. Every model is built from primitives, so the voxel style is the same model with boxes snapped to a 0.1 grid.
+- `src/main.ts`: the game's controls and UI (selection, formation dragging, battalion cards, founding bases).
+
+## Performance
+
+See the numbers under "Scale" above. The sim runs at 20 ticks per second, and rendering interpolates between ticks.
+
+**Rendering cost at scale.** Each frame draws only the soldiers inside the view, with a 4 m margin. Soldiers far from the camera use a low-detail model:
+- about 40% of the triangles;
+- no shadow;
+- used beyond 0.24 × the viewport height in metres, roughly where a soldier is under 10 px tall.
+
+Trees sit in 8×8 map tiles, so off-screen tiles are skipped in both the main pass and the shadow pass. Shadows use plain PCF filtering.
+
+Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
+- GPU time went from 8.5 ms to 2–5 ms a frame (the 8.5 ms "before" figure was measured in a 687×897 view).
+- Soldier triangles went from about 3M a pass to a few hundred thousand.

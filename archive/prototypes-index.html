@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Massive RTS · Prototypes</title>
+  <style>
+    body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 30% 20%, #3b4a2f, #161412 70%); color: #efe6d2;
+      font: 15px/1.5 'Segoe UI', system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; padding: 48px 20px; box-sizing: border-box; }
+    h1 { color: #e8c46a; margin: 0 0 4px; letter-spacing: 0.04em; }
+    p.sub { color: #a99d86; margin: 0 0 32px; max-width: 760px; text-align: center; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; max-width: 1080px; width: 100%; }
+    a.card { display: block; text-decoration: none; color: inherit; background: rgba(28, 24, 20, 0.85); border: 1px solid rgba(214, 182, 120, 0.35);
+      border-radius: 12px; padding: 20px 22px; transition: transform 0.12s, border-color 0.12s; }
+    a.card:hover { transform: translateY(-3px); border-color: #e8c46a; }
+    .num { color: #a99d86; font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; }
+    h2 { color: #e8c46a; margin: 2px 0 10px; font-size: 22px; }
+    .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+    .tag { font-size: 11px; padding: 1px 8px; border-radius: 10px; border: 1px solid rgba(214, 182, 120, 0.35); color: #d9cba8; }
+    ul { margin: 0; padding-left: 18px; color: #cfc4ad; font-size: 14px; }
+    li { margin: 3px 0; }
+    .common { max-width: 1080px; margin-top: 28px; color: #a99d86; font-size: 13px; }
+    .common b { color: #efe6d2; }
+  </style>
+</head>
+<body>
+  <h1>Massive RTS · Prototypes</h1>
+  <p class="sub">Three takes on a meta-control RTS. Same simulation underneath: self-building bases, automatic unit production,
+    kill bounties, capturable villages and a computer opponent. What changes is how you steer it and how it looks.</p>
+  <div class="grid">
+    <a class="card" href="battalions.html">
+      <div class="num">Prototype 1</div>
+      <h2>Battalions</h2>
+      <div class="tags"><span class="tag">Low-poly 3D</span><span class="tag">Composition sliders</span><span class="tag">20,000 per side</span></div>
+      <ul>
+        <li>Sliders set the army mix and the economy vs. army focus; the base builds to match.</li>
+        <li>Units muster into numbered battalions you can select.</li>
+        <li>Right-drag a line to set formation width and facing for all selected battalions.</li>
+        <li>Stances: aggressive, hold line, skirmish. Ctrl = attack-move.</li>
+      </ul>
+    </a>
+    <a class="card" href="fronts.html">
+      <div class="num">Prototype 2</div>
+      <h2>Fronts</h2>
+      <div class="tags"><span class="tag">Voxel 3D</span><span class="tag">Composition sliders</span><span class="tag">No unit selection</span></div>
+      <ul>
+        <li>Draw front lines on the map; the army spreads across them by length.</li>
+        <li>Each front forms up on its own: melee in front, archers behind, cavalry on the flanks, siege at the back.</li>
+        <li>Drag an arrow from a front's centre to make it push forward.</li>
+        <li>Reinforcements flow to the weakest front automatically.</li>
+      </ul>
+    </a>
+    <a class="card" href="banners.html">
+      <div class="num">Prototype 3</div>
+      <h2>Doctrine &amp; Banners</h2>
+      <div class="tags"><span class="tag">2D top-down</span><span class="tag">Doctrine cards</span><span class="tag">7,500 per side</span></div>
+      <ul>
+        <li>No sliders: choose 3 of 9 doctrines that shape the mix, economy and unit stats.</li>
+        <li>Plant Rally and Assault banners and weight them; the army divides itself.</li>
+        <li>Flat glyph rendering built for the biggest battles.</li>
+      </ul>
+    </a>
+  </div>
+  <div class="common">
+    <b>Everywhere:</b> WASD pan · mouse wheel zoom · P pause · +/− game speed · click the minimap to jump.
+    In the 3D prototypes, <b>V</b> switches between low-poly and voxel style and <b>B</b> toggles shadows.
+    Destroy the enemy keep (top right) to win.
+  </div>
+</body>
+</html>
