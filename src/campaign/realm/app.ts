@@ -1,4 +1,4 @@
-// One campaign on screen: the map, the battlefields and the way between them. Both prototypes run this; the TimePolicy
+// One campaign on screen: the map, the battlefields and the way between them. The live campaign and both prototypes run this; the TimePolicy
 // they pass in is the only difference.
 import '../../ui/style.css';
 import './realm.css';
@@ -108,8 +108,8 @@ export class App {
     const t0 = performance.now();
     this.now += dt;
     const lens = this.lens();
-    const want = this.policy.rate(lens);
-    if (this.brake > 0) { this.brake -= dt; want.days *= 0.04; want.battle = Math.min(want.battle, 1.5); }
+    let want = this.policy.rate(lens);
+    if (this.brake > 0) { this.brake -= dt; want = this.policy.braked?.(want) ?? { days: want.days * 0.04, battle: Math.min(want.battle, 1.5) }; }
     // the clocks change gear smoothly
     const k = 1 - Math.exp(-dt * (this.brake > 0 ? 7 : 4));
     if (!this.rate.days) this.rate = { ...want };

@@ -1,4 +1,4 @@
-// How time runs: the only thing that differs between "Two Clocks" and "Time Lens".
+// How time runs: the only thing that differs between the live campaign, "Two Clocks" and "Time Lens".
 
 /** What the player is looking at. */
 export interface Lens {
@@ -18,7 +18,7 @@ export interface Rate {
 }
 
 export interface TimePolicy {
-  id: 'twoclocks' | 'timelens';
+  id: 'live' | 'twoclocks' | 'timelens';
   title: string;
   /** The rule, in a sentence. */
   rule: string;
@@ -28,6 +28,10 @@ export interface TimePolicy {
   rate(l: Lens): Rate;
   /** Slow down by itself when something big happens while time flies. */
   brakes: boolean;
+  /** The slowed-down rate while braking (default: nearly stop the realm). */
+  braked?(r: Rate): Rate;
+  /** Marks on the zoom scale beside the map (0 bottom .. 1 top); none = no scale. */
+  scale?: [number, string][];
   /** Text for the time display, plus where the needle stands (0 slow .. 1 fast). */
   describe(r: Rate, l: Lens): { big: string; small: string; needle: number };
 }
@@ -62,6 +66,7 @@ export const timeLens: TimePolicy = {
   tips: ['When something important happens while time flies, the lens slows by itself and points at it. Scroll out to wave it off.', 'Help will not reach a battle while you are down in it: pull back to let it march, and your captain holds the field meanwhile.'],
   startZoom: 0.3,
   brakes: true,
+  scale: [[1, 'days'], [0.72, 'hours'], [0.36, 'minutes'], [0, 'real time']],
   rate(l) {
     if (l.inBattle) {
       // real time in the fight; a little quicker from high above, on the way out
@@ -79,5 +84,38 @@ export const timeLens: TimePolicy = {
     const big = r.days > 0.095 ? `${r.days.toFixed(1)} days / second` : s > 3000 ? `${(s / 3600).toFixed(s > 36000 ? 0 : 1)} hours / second` : s > 90 ? `${Math.round(s / 60)} minutes / second` : s > 1.5 ? `${s.toFixed(0)}× real time` : 'real time';
     const needle = Math.log(s + 0.001) / Math.log(FAR * DAY);
     return { big, small: s < 1.5 ? 'the realm holds its breath' : r.battle > 1.6 ? `battles at ×${r.battle.toFixed(0)}` : '', needle: Math.max(0, Math.min(1, needle)) };
+  },
+};
+
+/** The live campaign: zoom sets the pace of the map, but never below battle pace, so the realm goes on while you fight. */
+const LIVE_FAR = 0.4, LIVE_NEAR = 1 / BATTLE_DAY, LIVE_FIGHT = 0.16;
+/** One exchange everywhere: a day on the map is BATTLE_DAY seconds of every battle. */
+const live = (days: number): Rate => ({ days, battle: days * BATTLE_DAY });
+const liveNeedle = (days: number) => Math.max(0, Math.min(1, Math.log(days / LIVE_NEAR) / Math.log(LIVE_FAR / LIVE_NEAR)));
+
+export const liveCampaign: TimePolicy = {
+  id: 'live',
+  title: 'Live Campaign',
+  rule: 'Zoom sets the pace, and the realm never stops. Pull back and days fly past; lean in and everything slows to battle pace. In a battle the rest of the realm marches on at that same pace, so help can arrive and towns can fall while you fight.',
+  tips: [
+    'Battles you are not watching are fought by your captains. Pull back and they run faster too; stay close and they keep the pace you would fight at.',
+    'When something important happens while time flies, it slows by itself and points at it. Scroll out to wave it off.',
+  ],
+  startZoom: 0.3,
+  brakes: true,
+  scale: [[1, 'days fly'], [liveNeedle(0.2), '5 s a day'], [liveNeedle(0.1), '10 s a day'], [0, 'battle pace']],
+  rate(l) {
+    if (l.inBattle) return live(LIVE_NEAR);
+    const days = LIVE_FAR * Math.pow(LIVE_NEAR / LIVE_FAR, Math.pow(l.zoom, 1.5));
+    return live(l.fighting ? Math.min(days, LIVE_FIGHT) : days);
+  },
+  braked: () => live(LIVE_NEAR),
+  describe(r, l) {
+    const s = 1 / r.days;
+    return {
+      big: `1 day = ${s < 9.5 ? s.toFixed(1) : s.toFixed(0)} s`,
+      small: l.inBattle ? 'the realm marches on' : r.battle < 1.15 ? 'battle pace' : l.fighting ? `your battle runs at ×${r.battle.toFixed(1)}` : '',
+      needle: liveNeedle(r.days),
+    };
   },
 };

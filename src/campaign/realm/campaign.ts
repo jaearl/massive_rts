@@ -141,6 +141,21 @@ export class Campaign {
     return d / MARCH;
   }
 
+  /** Days until a marching army is close enough to join the battle at the end of its road. */
+  etaBattle(a: Army) {
+    const g = a.path[a.path.length - 1];
+    let x = a.x, z = a.z, d = 0;
+    for (let i = a.leg; g && i < a.path.length;) {
+      if (Math.hypot(g.x - x, g.z - z) <= JOIN) break;
+      const p = a.path[i], l = Math.hypot(p.x - x, p.z - z), s = Math.min(l, 1.5);
+      if (l < 1e-3) { i++; continue; }
+      d += s * this.realm.costAt(x, z);
+      x += ((p.x - x) / l) * s; z += ((p.z - z) / l) * s;
+      if (s >= l - 1e-6) i++;
+    }
+    return d / MARCH;
+  }
+
   say(kind: CampaignEvent['kind'], text: string, x: number, z: number, o: Partial<CampaignEvent> = {}) {
     this.events.push({ kind, text, x, z, big: false, battle: -1, day: this.day, good: true, ...o });
     if (this.events.length > 200) this.events.splice(0, 100);

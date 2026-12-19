@@ -39,10 +39,10 @@ export class RealmUI {
     this.pause = el('button', '', top, 'Pause <kbd>P</kbd>');
     this.pause.onclick = () => { app.paused = !app.paused; };
     el('button', '', top, 'Help').onclick = () => this.openHelp();
-    if (P.id === 'timelens') {
+    if (P.scale) {
       // the lens: a scale beside the map that moves with the zoom
       const s = el('div', 'lens', r);
-      for (const [p, t] of [[1, 'days'], [0.72, 'hours'], [0.36, 'minutes'], [0, 'real time']] as [number, string][]) { const m = el('span', '', s, t); m.style.bottom = `${p * 100}%`; }
+      for (const [p, t] of P.scale) { const m = el('span', '', s, t); m.style.bottom = `${p * 100}%`; }
       this.needle = el('i', '', s);
     }
     this.brakeEl = el('div', 'brake hidden', r);
@@ -230,7 +230,7 @@ export class RealmUI {
       this.hands.forEach((h, i) => { h.style.transform = `rotate(${this.ang[i] % 360}deg)`; });
     }
     this.brakeEl.classList.toggle('hidden', a.brake <= 0 || a.mode === 'battle');
-    if (a.brake > 0) setText(this.brakeEl, 'The lens slows: something is happening. Scroll out to go on.');
+    if (a.brake > 0) setText(this.brakeEl, 'Time slows: something is happening. Scroll out to go on.');
     if (this.hintT > 0) { this.hintT -= dt; if (this.hintT <= 0) this.hintEl.classList.remove('on'); }
     if (a.mode === 'map' && !a.busy) this.mapLabels();
     this.offscreen();
@@ -256,7 +256,7 @@ export class RealmUI {
     const my = s.sideOf(BLUE), cap = my >= 0 && b.captains[my].enabled;
     const coming = my >= 0 ? a.campaign.armiesOf(BLUE).filter((q) => q.state === 'march' && q.goal && Math.hypot(q.goal.x - s.x, q.goal.z - s.z) < 22) : [];
     const foes = my >= 0 ? a.campaign.armiesOf(RED).filter((q) => q.state === 'march' && q.goal && s.sideOf(RED) >= 0 && Math.hypot(q.goal.x - s.x, q.goal.z - s.z) < 22) : [];
-    const line = (q: Army) => { const days = a.campaign.eta(q), sec = days / Math.max(1e-9, a.rate.days); return `${q.name} is ${days.toFixed(1)} days away${sec < 600 ? ` (about ${Math.ceil(sec)} s)` : ''}`; };
+    const line = (q: Army) => { const days = a.campaign.etaBattle(q), sec = days / Math.max(1e-9, a.rate.days); return `${q.name} is ${days.toFixed(1)} days away${sec < 600 ? ` (about ${Math.ceil(sec)} s)` : ''}`; };
     setHtml(this.bmsg, b.over ? 'The field is decided.' : s.hold > 0 ? 'The armies are drawing up…' : b.sides[0].routing || b.sides[1].routing ? (b.sides[Math.max(0, my)].routing ? 'We are falling back' : 'They are running!') : my < 0 ? 'You are watching someone else\'s battle' : [...coming.map((q) => `<span class="blue">${line(q)}</span>`), ...foes.map((q) => `<span class="redf">${line(q)}</span>`)].join('<br>') || (cap ? 'Your captain commands' : 'You command'));
     if (b.over) for (const o of this.orders) o.remove();
     if (my >= 0) { setHtml(this.cap, cap ? 'Take command' : 'Leave it to the captain'); this.cap.classList.toggle('active', cap); }

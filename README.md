@@ -237,12 +237,16 @@ Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
 - GPU time went from 8.5 ms to 2–5 ms a frame (the 8.5 ms "before" figure was measured in a 687×897 view).
 - Soldier triangles went from about 3M a pass to a few hundred thousand.
 
-## Live campaign prototypes
+## Live campaign
 
-Three takes on a live (not turn-based) campaign where zooming out shows armies marching across a realm. With the dev server running, open:
+`/campaign.html` is the current direction: a live (not turn-based) war across a realm. Zoom sets the pace of the map, from days flying past down to battle pace, and the realm keeps going at battle pace while you command a battle. A day on the map is always worth 22 seconds of battle. It blends the Two Clocks and Time Lens prototypes below.
+
+### Prototypes
+
+Three earlier takes on a live campaign where zooming out shows armies marching across a realm. With the dev server running, open:
 
 - `/oneworld.html`: One World. One 3.6 km map at one scale on one clock; zooming out is only a camera move.
 - `/twoclocks.html`: Two Clocks. A realm map that never stops; zoom into a battle to command it while the realm moves at a quarter of map speed.
 - `/timelens.html`: Time Lens. Same realm, but zoom sets the speed of time, down to real time in battle.
 
-Code is in `src/campaign/oneworld` and `src/campaign/realm` (shared by the last two; `time.ts` holds their time rules). `node tools/realm.mjs 1 5 600` plays computer-only campaigns for seeds 1-5 without graphics.
+Code is in `src/campaign/oneworld` and `src/campaign/realm` (shared by the last two and the live campaign; `time.ts` holds their time rules). `node tools/realm.mjs 1 5 600` plays computer-only campaigns for seeds 1-5 without graphics.
