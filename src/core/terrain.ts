@@ -27,7 +27,7 @@ function valueNoise(x: number, z: number, seed: number) {
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 
-function fbm(x: number, z: number, seed: number, oct = 4) {
+export function fbm(x: number, z: number, seed: number, oct = 4) {
   let amp = 1, freq = 1, sum = 0, norm = 0;
   for (let i = 0; i < oct; i++) {
     sum += valueNoise(x * freq, z * freq, seed + i * 17) * amp;
@@ -71,11 +71,13 @@ export class Terrain {
   readonly forest: Float32Array;
   readonly waterLevel = -1.2;
 
-  constructor(seed = 7) {
+  /** `fill` replaces the standard map: it writes heights and forest itself (campaign battlefields). */
+  constructor(seed = 7, fill?: (t: Terrain) => void) {
     this.n = Math.floor((this.extent * 2) / this.res) + 1;
     const n = this.n;
     this.heights = new Float32Array(n * n);
     this.forest = new Float32Array(n * n);
+    if (fill) { fill(this); return; }
     const flats: { x: number; z: number; r: number; w: number }[] = [
       ...BASE_SITES.map((s) => ({ ...s, r: 75, w: 1 })),
       ...EXPANSION_SITES.map((s) => ({ ...s, r: 55, w: 1 })),
