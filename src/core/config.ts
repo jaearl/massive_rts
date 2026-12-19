@@ -1,6 +1,8 @@
 // Shared game constants and stat tables.
 
-export const MAP_SIZE = 900; // playable area is [-HALF, HALF] on x and z
+// Playable area is [-HALF, HALF] on x and z. A page can ask for another size by setting globalThis.RTS_MAP_SIZE
+// in an inline script before the game's modules load (the size is fixed for the life of the page).
+export const MAP_SIZE: number = (globalThis as { RTS_MAP_SIZE?: number }).RTS_MAP_SIZE ?? 900;
 export const HALF = MAP_SIZE / 2;
 export const TICK = 1 / 20; // fixed simulation step (seconds)
 
