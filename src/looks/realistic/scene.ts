@@ -7,7 +7,7 @@ import { flagGeometry } from '../../render/models';
 import { Scene3D } from '../../render/scene3d';
 import { GREY_HAZE, SUN_DIR, SUN_GREY, distantHills, fogFarFor, installAtmosphere, rainMesh, skyEnvironment, skyMaterial } from './atmosphere';
 import { Grass } from './grass';
-import { LandData, WxU, groundGeometry, groundMaterial, makeLandData } from './ground';
+import { LandData, WxU, groundGeometry, groundMaterial, makeLandData, updateGround } from './ground';
 import { LandTextures, makeTextures } from './landTextures';
 import { menDepthMaterial, menMaterial, shared } from './menMaterial';
 import { buildingGeo, builderGeo, corpseGeo, corpseGeoLow, houseGeo, unitGeo } from './menModels';
@@ -88,7 +88,7 @@ const GREY: Light = {
 /**
  * "Realistic": the combined look.
  *  - men, horses, buildings, corpses, builders and villages: procedural texture-array atlas, PBR, per-man variation,
- *    vertex-shader animation, three detail tiers (from "Men at arms")
+ *    vertex-shader animation, four detail tiers (from "Men at arms")
  *  - ground, grass, trees, water: generated material arrays blended per pixel, grass blades near the camera,
  *    leafy trees with near/far models in culled tiles (from "Living land")
  *  - light and air: sky dome + image-based light, low warm sun with fitted soft shadows, aerial haze, cloud shadows,
@@ -108,7 +108,9 @@ export class RealisticScene extends Scene3D {
   declare protected menMat: THREE.MeshStandardMaterial;
   declare protected menDepth: THREE.MeshDepthMaterial;
   declare protected unitMid: THREE.InstancedMesh[];
+  declare protected unitTiny: THREE.InstancedMesh[];
   declare protected corpsesLow: THREE.InstancedMesh;
+  declare protected groundGeo: THREE.BufferGeometry;
   declare protected seeds: Float32Array;
   declare protected mvB: Float32Array;
   declare protected ftB: Float32Array;
@@ -287,18 +289,19 @@ export class RealisticScene extends Scene3D {
     }
     const max = this.view.max;
     const cap = (ty: number) => Math.ceil(max * (ty === UT.Siege ? 0.2 : 0.75));
-    this.unitMeshes = []; this.unitMid = []; this.unitLow = [];
+    this.unitMeshes = []; this.unitMid = []; this.unitLow = []; this.unitTiny = [];
     for (let ty = 0; ty < UNIT_TYPE_COUNT; ty++) {
       this.unitMeshes.push(this.mk(unitGeo(ty, 0), cap(ty)));
       this.unitMid.push(this.mk(unitGeo(ty, 1), cap(ty)));
       this.unitLow.push(this.mk(unitGeo(ty, 2), cap(ty)));
+      this.unitTiny.push(this.mk(unitGeo(ty, 3), cap(ty)));
     }
     this.bldMeshes = [];
     for (let bt = 0; bt < BUILDING_TYPE_COUNT; bt++) this.bldMeshes.push(this.mk(buildingGeo(bt), MAX_BLD));
     this.corpses = this.mk(corpseGeo(), 2500, false);
     this.corpsesLow = this.mk(corpseGeoLow(), 2500, false);
     this.builderMesh = this.mk(builderGeo(), 600);
-    this.dyn.add(...this.unitMeshes, ...this.unitMid, ...this.unitLow, ...this.bldMeshes, this.corpses, this.corpsesLow, this.builderMesh);
+    this.dyn.add(...this.unitMeshes, ...this.unitMid, ...this.unitLow, ...this.unitTiny, ...this.bldMeshes, this.corpses, this.corpsesLow, this.builderMesh);
 
     const t = this.sim.terrain;
     this.waterMat = waterMaterial(this.land, this.data, this.fx.ground, t, this.sunDirNow, this.wx);
@@ -315,7 +318,9 @@ export class RealisticScene extends Scene3D {
 
   protected lowpolyTerrain(): ReturnType<Scene3D["lowpolyTerrain"]> {
     const t = this.sim.terrain;
-    const m = new THREE.Mesh(groundGeometry(t), groundMaterial(this.land, this.data, this.fx.ground, t, this.wx) as unknown as THREE.MeshLambertMaterial);
+    const mat = groundMaterial(this.land, this.data, this.fx.ground, t, this.wx);
+    // a material array makes three draw the geometry's groups: the visible tiles chosen by updateGround
+    const m = new THREE.Mesh(this.groundGeo = groundGeometry(t), [mat] as unknown as THREE.MeshLambertMaterial);
     m.receiveShadow = true;
     return m;
   }
@@ -505,6 +510,7 @@ export class RealisticScene extends Scene3D {
     for (const m of this.unitMeshes) m.visible = pieces;
     for (const m of this.unitMid) m.visible = pieces;
     for (const m of this.unitLow) m.visible = pieces;
+    for (const m of this.unitTiny) m.visible = pieces;
     this.corpses.visible = this.corpsesLow.visible = this.arrows.visible = this.stones.visible = pieces;
     this.treeMesh.visible = table < 0.5;
     this.wx.uRain.value = this.rainNow * (1 - table);
@@ -512,6 +518,9 @@ export class RealisticScene extends Scene3D {
 
     // ---- trees: near/far model per tile; grass near the camera
     const cp = this.camera.position;
+    this.camera.updateMatrixWorld();
+    this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
+    if (this.style === 'lowpoly') updateGround(this.groundGeo, this.frustum, cp);
     for (const t of this.tiles) {
       const d = Math.max(0, Math.hypot(t.cx - cp.x, t.cz - cp.z, cp.y) - t.r);
       const near = d < TREE_LOD;
@@ -531,20 +540,19 @@ export class RealisticScene extends Scene3D {
       this.batSh[id] = b.type === UT.Archer && b.melee < 0 && !b.moving && (b.engageBat >= 0 || b.engageBld >= 0) ? 1 : 0;
     }
 
-    // ---- units: only those in view, in three detail levels by distance
-    const counts = [0, 0, 0, 0, 0], midCounts = [0, 0, 0, 0, 0], lowCounts = [0, 0, 0, 0, 0];
-    const meshes = [this.unitMeshes, this.unitMid, this.unitLow];
-    const cnts = [counts, midCounts, lowCounts];
+    // ---- units: only those in view, in four detail levels by distance
+    const counts = [0, 0, 0, 0, 0], midCounts = [0, 0, 0, 0, 0], lowCounts = [0, 0, 0, 0, 0], tinyCounts = [0, 0, 0, 0, 0];
+    const meshes = [this.unitMeshes, this.unitMid, this.unitLow, this.unitTiny];
+    const cnts = [counts, midCounts, lowCounts, tinyCounts];
     if (pieces) {
       const cam3 = this.camera;
-      cam3.updateMatrixWorld();
-      this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(cam3.projectionMatrix, cam3.matrixWorldInverse));
       const pl = this.frustum.planes;
       const p0 = pl[0].normal, p1 = pl[1].normal, p2 = pl[2].normal, p3 = pl[3].normal;
       const d0 = pl[0].constant + 4, d1 = pl[1].constant + 4, d2 = pl[2].constant + 4, d3 = pl[3].constant + 4;
       const cx = cam3.position.x, cy = cam3.position.y, cz = cam3.position.z;
       const H = this.renderer.domElement.clientHeight;
       const lodFar = H * 0.17, lodFar2 = lodFar * lodFar;
+      const lodTiny = H * 0.27, lodTiny2 = lodTiny * lodTiny;
       const lodNear = H * 0.055, lodNear2 = lodNear * lodNear;
       const mats = meshes.map((ms) => ms.map((m) => m.instanceMatrix.array as Float32Array));
       const cols = meshes.map((ms) => ms.map((m) => (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).array as Float32Array));
@@ -562,7 +570,7 @@ export class RealisticScene extends Scene3D {
         const ty = s.type[i];
         const ex = x - cx, ey = y - cy, ez = z - cz;
         const dd = ex * ex + ey * ey + ez * ez;
-        const lod = dd < lodNear2 ? 0 : dd < lodFar2 ? 1 : 2;
+        const lod = dd < lodNear2 ? 0 : dd < lodFar2 ? 1 : dd < lodTiny2 ? 2 : 3;
         const cnt = cnts[lod];
         const k = cnt[ty];
         if (k >= caps[ty]) continue;

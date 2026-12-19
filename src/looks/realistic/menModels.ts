@@ -355,7 +355,34 @@ function catapult(lod: 0 | 1 | 2) {
   return b.build();
 }
 
-export function unitGeo(type: number, lod: 0 | 1 | 2) {
+/** Men a few pixels tall: the right colours in the right places out of open tubes, about 20 to 50 triangles. */
+function unitTiny(type: number) {
+  const steel = o(type === UT.Archer ? 0x6a6a44 : C.steel, { m: L.Flat });
+  if (type === UT.Siege) {
+    const b = new PartBuilder(Rig.Static);
+    const wood = o(C.wood, { m: L.Flat });
+    b.box(1.5, 0.35, 2.8, { ...wood, pos: [0, 0.75, 0] });
+    b.box(0.2, 0.2, 2.6, { ...wood, pos: [0, 1.4, -0.35], rot: [-0.45, 0, 0] });
+    for (const sx of [-1, 1]) b.box(0.15, 0.9, 2.5, o(C.darkWood, { m: L.Flat, pos: [sx * 0.85, 0.45, 0] }));
+    return b.build();
+  }
+  const cav = type === UT.Cav;
+  const b = new PartBuilder(cav ? Rig.Horse : Rig.Foot);
+  const y0 = cav ? 0.75 : 0;
+  if (cav) {
+    const coat = o(C.horse, { m: L.Flat, vk: Var.Coat });
+    b.box(0.66, 0.75, 1.5, o(C.team, { m: L.Flat, team: 1, pos: [0, 1.1, 0] }));
+    b.cyl(0.14, 0.24, 0.85, 3, { ...coat, pos: [0, 1.65, 0.9], rot: [0.6, 0, 0] }, true);
+    for (const z of [-0.5, 0.5]) b.cyl(0.22, 0.16, 0.8, 3, { ...coat, pos: [0, 0.4, z] }, true);
+  } else b.cyl(0.2, 0.15, 0.75, 3, o(C.hose, { m: L.Flat, vk: Var.Hose, pos: [0, 0.37, 0] }), true);
+  b.cyl(0.25, 0.3, 0.85, 4, o(C.team, { m: L.Flat, team: 1, pos: [0, 1.05 + y0, 0] }), true);
+  b.cyl(0.03, 0.18, 0.36, 4, { ...steel, pos: [0, 1.64 + y0, 0] }, true);
+  if (type === UT.Pike) b.cyl(0.05, 0.05, 5.0, 3, o(C.wood, { m: L.Flat, limb: Limb.Pole, piv: [0.98, 0.2], pos: [0.27, 2.43, 0.2] }), true);
+  return b.build();
+}
+
+export function unitGeo(type: number, lod: 0 | 1 | 2 | 3) {
+  if (lod === 3) return unitTiny(type);
   if (type === UT.Cav) return cavalry(lod);
   if (type === UT.Siege) return catapult(lod);
   if (lod === 0) return footSoldier(type, true);

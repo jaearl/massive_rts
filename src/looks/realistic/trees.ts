@@ -146,9 +146,19 @@ export function broadleaf(far: boolean, seed = 7) {
 export function conifer(far: boolean, seed = 11) {
   const b = new TB(seed);
   const H = 10;
-  b.trunk([0, -0.3, 0], [0, 2.0, 0], 0.26, 0.2, far ? 4 : 5, H);
-  b.cone(1.6, H * 0.9, 1.15, far ? 5 : 6, H);
-  const tiers = far ? 4 : 8;
+  if (far) {
+    b.trunk([0, -0.3, 0], [0, 2.0, 0], 0.24, 0.2, 4, H);
+    b.cone(1.6, H * 0.9, 1.0, 5, H); // fills the gaps between the few sprigs
+  } else {
+    // up close: a slim bark trunk to the top and just a thin dark core behind the boughs
+    b.trunk([0, -0.3, 0], [0, H * 0.88, 0], 0.22, 0.03, 6, H);
+    b.cone(2.4, H * 0.86, 0.42, 5, H);
+  }
+  if (!far) for (const a of [0.4, 0.4 + Math.PI / 2]) {
+    // leader shoot: two crossed upright sprigs hide the end of the trunk
+    b.card([0, H * 0.9, 0], new THREE.Vector3(0, 1.0, 0), new THREE.Vector3(Math.cos(a) * 0.6, 0, Math.sin(a) * 0.6), ATLAS.pine, [0, H * 0.85, 0], H, 0.5);
+  }
+  const tiers = far ? 4 : 12;
   for (let t = 0; t < tiers; t++) {
     const f = t / (tiers - 1);
     const y = 1.5 + f * (H - 2.3);

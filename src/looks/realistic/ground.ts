@@ -251,6 +251,24 @@ float hblend(float ha, float hb, float w) {
   return mat;
 }
 
+/** Ground tile: index ranges of its full and coarse versions. */
+interface GroundTile { full: number; nFull: number; coarse: number; nCoarse: number; box: THREE.Box3; }
+/** Tile size in 2 m cells, and the distance beyond which tiles use 8 m cells. */
+const TILE = 28, COARSE_FROM = 200;
+
+/** Draw only the ground tiles in view (as geometry groups, so the mesh needs a material array). */
+export function updateGround(g: THREE.BufferGeometry, frustum: THREE.Frustum, eye: THREE.Vector3) {
+  g.clearGroups();
+  for (const t of g.userData.tiles as GroundTile[]) {
+    if (!frustum.intersectsBox(t.box)) continue;
+    const far = t.box.distanceToPoint(eye) > COARSE_FROM;
+    const start = far ? t.coarse : t.full, count = far ? t.nCoarse : t.nFull;
+    const last = g.groups[g.groups.length - 1];
+    if (last && last.start + last.count === start) last.count += count; // neighbours in the buffer: one draw call
+    else g.addGroup(start, count, 0);
+  }
+}
+
 /** Indexed terrain mesh at the heightmap's own resolution (2 m), with smooth normals. */
 export function groundGeometry(t: Terrain) {
   const n = t.n, ext = t.extent, res = t.res, H = t.heights;
@@ -263,14 +281,45 @@ export function groundGeometry(t: Terrain) {
     const l = Math.hypot(dx, 1, dz);
     nor[k] = -dx / l; nor[k + 1] = 1 / l; nor[k + 2] = -dz / l;
   }
-  const idx = new Uint32Array((n - 1) * (n - 1) * 6);
-  let o = 0;
-  for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) {
-    const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-    // split along the diagonal that matches the bilinear surface best
-    if (Math.abs(H[a] - H[d]) < Math.abs(H[b] - H[c])) { idx[o++] = a; idx[o++] = c; idx[o++] = d; idx[o++] = a; idx[o++] = d; idx[o++] = b; }
-    else { idx[o++] = a; idx[o++] = c; idx[o++] = b; idx[o++] = b; idx[o++] = c; idx[o++] = d; }
+  // The index buffer holds every tile twice: in full, and with cells 4x as wide whose outer edges keep all their
+  // vertices, so a coarse tile meets a full one without cracks. GroundTiles picks what to draw each frame.
+  // (All full tiles come first, then all coarse ones, so neighbouring tiles merge into one draw call.)
+  const idx: number[] = [], idc: number[] = [], tiles: GroundTile[] = [];
+  for (let tj = 0; tj < n - 1; tj += TILE) for (let ti = 0; ti < n - 1; ti += TILE) {
+    const i1 = Math.min(n - 1, ti + TILE), j1 = Math.min(n - 1, tj + TILE);
+    const full = idx.length;
+    let lo = Infinity, hi = -Infinity;
+    for (let j = tj; j < j1; j++) for (let i = ti; i < i1; i++) {
+      const a = j * n + i, b = a + 1, c = a + n, d = c + 1;
+      lo = Math.min(lo, H[a], H[b], H[c], H[d]); hi = Math.max(hi, H[a], H[b], H[c], H[d]);
+      // split along the diagonal that matches the bilinear surface best
+      if (Math.abs(H[a] - H[d]) < Math.abs(H[b] - H[c])) idx.push(a, c, d, a, d, b);
+      else idx.push(a, c, b, b, c, d);
+    }
+    const nFull = idx.length - full, coarse = idc.length;
+    if ((i1 - ti) % 4 === 0 && (j1 - tj) % 4 === 0) {
+      for (let j = tj; j < j1; j += 4) for (let i = ti; i < i1; i += 4) {
+        // a fan around the cell centre
+        const mid = (j + 2) * n + i + 2;
+        const edge = (i0: number, j0: number, di: number, dj: number, outer: boolean) => {
+          const st = outer ? 1 : 4;
+          for (let k = 0; k < 4; k += st) idc.push(mid, (j0 + dj * k) * n + i0 + di * k, (j0 + dj * (k + st)) * n + i0 + di * (k + st));
+        };
+        edge(i, j, 0, 1, i === ti);
+        edge(i, j + 4, 1, 0, j + 4 === j1);
+        edge(i + 4, j + 4, 0, -1, i + 4 === i1);
+        edge(i + 4, j, -1, 0, j === tj);
+      }
+    } else for (let k = full; k < idx.length; k++) idc.push(idx[k]);
+    const x0 = -ext + ti * res, x1 = -ext + i1 * res, z0 = -ext + tj * res, z1 = -ext + j1 * res;
+    tiles.push({
+      full, nFull, coarse, nCoarse: idc.length - coarse,
+      box: new THREE.Box3(new THREE.Vector3(x0, lo, z0), new THREE.Vector3(x1, hi, z1)),
+    });
   }
+  for (const tl of tiles) tl.coarse += idx.length;
+  const index = new Uint32Array(idx.length + idc.length);
+  index.set(idx); index.set(idc, idx.length);
   // concavity (blurred height minus height, positive in hollows): puddles and mist gather there
   const blur = new Float32Array(n * n), tmp = new Float32Array(n * n), R = 4;
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
@@ -287,7 +336,8 @@ export function groundGeometry(t: Terrain) {
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   g.setAttribute('aCav', new THREE.BufferAttribute(blur, 1));
-  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.setIndex(new THREE.BufferAttribute(index, 1));
   g.computeBoundingSphere();
+  g.userData.tiles = tiles;
   return g;
 }
