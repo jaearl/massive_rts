@@ -166,13 +166,16 @@ float hblend(float ha, float hb, float w) {
     vec3 alb = cur.a.rgb;
     // large-scale tone variation so no two fields look alike
     float veg = (1.0 - wDirt) * (1.0 - wMud) * (1.0 - wSand) * (1.0 - min(wRock, 1.0));
+    veg = max(veg, smoothstep(0.0, 0.02, alb.g - alb.r)); // grass still showing through worn ground counts as grass
     alb *= 0.8 + 0.4 * m1.g;
     // mottling of meadows: sunburnt yellow-green patches, lush dark blue-green hollows, small-scale clumps
     alb = mix(alb, alb * vec3(1.18, 1.08, 0.72), smoothstep(0.45, 0.8, m2.r) * 0.7 * veg);
     alb = mix(alb, alb * vec3(0.78, 0.9, 0.86), smoothstep(0.5, 0.8, m1.b + (m3.g - 0.5) * 0.4) * 0.8 * veg);
     alb *= 1.0 + (m3.r - 0.5) * 0.35 * veg + (m2.a - 0.5) * 0.2;
     // meadows a touch less saturated than the raw texture: reads less like a lawn under the graded sun
-    alb = mix(alb, vec3(dot(alb, vec3(0.3, 0.59, 0.11))), 0.12 * veg);
+    alb = mix(alb, vec3(dot(alb, vec3(0.3, 0.59, 0.11))) * vec3(1.12, 1.0, 0.78), 0.34 * veg);
+    // churned earth dries lighter on top: without this big battlefields turn into black holes
+    alb *= 1.0 + 0.4 * wMud;
     // scorch: soot and grey ash
     if (burn > 0.0) {
       // charred earth with fine grey ash on the high spots of the texture underneath
@@ -193,7 +196,7 @@ float hblend(float ha, float hb, float w) {
       float lum = dot(alb, vec3(0.3, 0.59, 0.11));
       alb = mix(alb, mix(vec3(lum), alb, 0.72) * 0.9, Wt * (0.25 + 0.75 * veg)); // wet soil stays brown
       float wet = clamp(wDirt * 0.6 + wMud + w.r * 0.3, 0.0, 1.0) * Wt;
-      alb *= 1.0 - 0.3 * wet;
+      alb *= 1.0 - 0.1 * wet;
       gRough = mix(gRough, 0.58, wet);
       float flatN = smoothstep(0.975, 0.995, N.y);
       float edge = max(abs(xz.x), abs(xz.y));
@@ -203,7 +206,7 @@ float hblend(float ha, float hb, float w) {
       float paa = fwidth(pm);
       gPud = smoothstep(0.6 - paa, 0.64 + paa, pm) * pOk * Wt;
       float rim = smoothstep(0.5, 0.6, pm) * pOk * Wt;
-      alb *= 1.0 - 0.3 * rim;
+      alb *= 1.0 - 0.2 * rim;
       alb = mix(alb, vec3(0.035, 0.032, 0.027), gPud * 0.9);
       gRough = mix(gRough, 0.05, gPud);
       vec2 rp = (wxRipple(xz * 1.7, uTime) + wxRipple(xz * 2.3 + 5.0, uTime * 1.13)) * uRain;

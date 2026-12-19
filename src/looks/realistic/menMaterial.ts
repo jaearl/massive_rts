@@ -41,6 +41,17 @@ void animate(inout vec3 p, inout vec3 n) {
   float hh = hashS(seed, 3.0);
   if ((vk == 3 && hh >= 0.45) || (vk == 4 && (hh < 0.45 || hh >= 0.8)) || (vk == 5 && hh < 0.8)) { p = vec3(0.0, 1.5, 0.0); return; }
   if (rig == 2) return;
+  if (rig == 3) {
+    // the fallen: every man's limbs are flung differently (turned about the vertical at shoulder or hip)
+    if (limb > 0) {
+      float a = (hashS(seed, 20.0 + float(limb)) - 0.5) * (limb < 3 ? 0.8 : 1.9);
+      float c = cos(a), s = sin(a);
+      vec2 q = p.xz - aAnim.yz;
+      p.xz = vec2(q.x * c + q.y * s, -q.x * s + q.y * c) + aAnim.yz;
+      n.xz = vec2(n.x * c + n.z * s, -n.x * s + n.z * c);
+    }
+    return;
+  }
   float ph = uTime * 6.2 + seed * 40.0;           // stride
   float sw = sin(ph);
   float fph = uTime * (4.0 + 1.5 * hashS(seed, 5.0)) + seed * 73.0; // weapon cycle, everyone a bit out of step
@@ -124,6 +135,7 @@ const VARY = /* glsl */`
   }
   #endif
   vColor.rgb = c * ao;
+  vTeam = tm;
 }
 `;
 
@@ -131,6 +143,7 @@ const FRAG_HEAD = /* glsl */`
 precision highp sampler2DArray;
 uniform sampler2DArray uAtlas;
 varying vec3 vTex;
+varying float vTeam;
 const float ROUGH[${LAYERS}] = float[](${SURFACE.map((s) => s[0].toFixed(3)).join(', ')});
 const float METAL[${LAYERS}] = float[](${SURFACE.map((s) => s[1].toFixed(3)).join(', ')});
 const float BUMP[${LAYERS}] = float[](${SURFACE.map((s) => s[2].toFixed(3)).join(', ')});
@@ -152,7 +165,7 @@ export function menMaterial() {
     sh.uniforms.uTime = shared.uTime;
     sh.uniforms.uAtlas = shared.uAtlas;
     sh.uniforms.uOcc = shared.uOcc; sh.uniforms.uHalf = shared.uHalf; sh.uniforms.uWx = shared.uWx;
-    sh.vertexShader = ANIM + 'attribute vec3 iColor;\nvarying vec3 vTex;\n' + sh.vertexShader
+    sh.vertexShader = ANIM + 'attribute vec3 iColor;\nvarying vec3 vTex;\nvarying float vTeam;\n' + sh.vertexShader
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(normal);\nvec3 animPos = vec3(position);\nanimate(animPos, objectNormal);')
       .replace('#include <begin_vertex>', 'vec3 transformed = animPos;')
       .replace('#include <color_vertex>', '#include <color_vertex>\n' + VARY + '\nvTex = vec3(uv, aPart.x);');
@@ -161,6 +174,8 @@ export function menMaterial() {
   int layer = int(vTex.z + 0.5);
   vec4 tx = texture(uAtlas, vTex);
   diffuseColor.rgb *= tx.rgb * 2.0;`)
+      // dyed cloth keeps a little light of its own, so men under trees and in long shadows still show their side
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += diffuseColor.rgb * vTeam * 0.3;')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = ROUGH[layer] * (1.15 - 0.3 * tx.a);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = METAL[layer];')
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>

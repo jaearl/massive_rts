@@ -190,7 +190,7 @@ export function treeMaterial(leaves: THREE.Texture, time: { value: number }, uWx
       .replace('#include <map_fragment>', `#include <map_fragment>
  diffuseColor.rgb *= vTint;
  // damp grey morning: darker, less saturated foliage
- diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11))), 0.3 * uWx) * (1.0 - 0.25 * uWx);`)
+ diffuseColor.rgb = mix(diffuseColor.rgb, vec3(dot(diffuseColor.rgb, vec3(0.3, 0.59, 0.11))) * vec3(1.08, 1.0, 0.82), 0.22 + 0.12 * uWx) * (1.0 - 0.25 * uWx);`)
       .replace('#include <normal_fragment_begin>', `
   float faceDirection = gl_FrontFacing ? 1.0 : -1.0;
   vec3 normal = normalize(vNormal);

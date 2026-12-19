@@ -377,19 +377,54 @@ export function builderGeo() {
   return b.build();
 }
 
-/** Fallen soldier lying on his back (team surcoat, darkened by the renderer). */
+/**
+ * Fallen soldier lying on his back (head at +z): tunic with skirt and belt, bent limbs, boots, shield and sword.
+ * Limb pivots are (x, z) here; the vertex shader turns each limb by a per-man angle so no two lie alike.
+ */
 export function corpseGeo() {
-  const b = new PartBuilder(Rig.Static);
-  // lying on his back along +z (head at +z), arms flung out
-  b.cyl(0.2, 0.17, 0.75, 6, o(C.team, { m: L.Cloth, team: 1, pos: [0, 0.14, 0.15], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.6] }));
-  b.sphere(0.11, 6, 4, o(0x8a6a55, { m: L.Skin, pos: [0, 0.12, 0.65] }));
-  b.sphere(0.12, 6, 2, o(C.steel, { m: L.Steel, pos: [0.12, 0.08, 0.85], rot: [0, 0, 1.2] }), Math.PI / 2);
+  const b = new PartBuilder(Rig.Fallen);
+  const cloth = o(C.team, { m: L.Quilt, team: 1, uv: 0.4 });
+  b.cyl(0.23, 0.17, 0.5, 7, { ...cloth, pos: [0, 0.14, 0.3], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.6] });   // chest
+  b.cyl(0.17, 0.27, 0.42, 7, { ...cloth, pos: [0, 0.11, -0.14], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.42] }); // skirt
+  b.cyl(0.185, 0.185, 0.06, 7, o(C.leather, { m: L.Leather, vk: Var.Leather, pos: [0, 0.135, 0.06], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.64] }));
+  b.sphere(0.105, 6, 4, o(C.skin, { m: L.Skin, vk: Var.Skin, pos: [0.02, 0.13, 0.68], scl: [0.95, 1, 1.12] }));
+  // a helmet still on (A), rolled away (B), or bare-headed with a mail coif
+  b.sphere(0.12, 6, 2, o(C.steel, { m: L.Steel, vk: Var.HelmA, pos: [0.02, 0.13, 0.7], rot: [1.45, 0, 0], scl: [1, 1.15, 1] }), Math.PI / 2);
+  b.sphere(0.12, 6, 2, o(C.steel, { m: L.Steel, vk: Var.HelmB, pos: [0.32, 0.07, 0.95], rot: [0.5, 0, 1.2] }), Math.PI / 2);
+  b.sphere(0.12, 6, 2, o(C.mail, { m: L.Mail, vk: Var.NoHelm, pos: [0.02, 0.12, 0.7], rot: [1.45, 0, 0] }), Math.PI / 2);
   for (const sx of [-1, 1]) {
-    b.seg([sx * 0.1, 0.1, -0.22], [sx * 0.2, 0.08, -1.05], 0.075, 0.05, 4, o(0x3a3229, { m: L.Cloth }));
-    b.seg([sx * 0.22, 0.12, 0.45], [sx * 0.5, 0.08, 0.45 - sx * 0.25], 0.06, 0.045, 4, o(C.team, { m: L.Cloth, team: 1 }));
+    const leg = { limb: sx < 0 ? Limb.LegL : Limb.LegR, piv: [sx * 0.1, -0.2] as [number, number] };
+    const bend = sx > 0 ? 0.16 : 0.03; // one knee drawn up and out
+    const knee: V3 = [sx * (0.15 + bend), 0.1 + bend * 0.5, -0.6], foot: V3 = [sx * 0.17, 0.07, -0.98];
+    b.seg([sx * 0.1, 0.11, -0.2], knee, 0.085, 0.07, 5, o(C.hose, { m: L.Cloth, vk: Var.Hose, ...leg }));
+    b.seg(knee, foot, 0.068, 0.05, 5, o(C.hose, { m: L.Cloth, vk: Var.Hose, ...leg }));
+    b.box(0.1, 0.2, 0.09, o(C.darkLeather, { m: L.Leather, ...leg, pos: [foot[0] + sx * 0.02, 0.1, foot[2] - 0.04], rot: [0, 0, -sx * 0.6] }));
+    const arm = { limb: sx < 0 ? Limb.ArmL : Limb.ArmR, piv: [sx * 0.2, 0.48] as [number, number] };
+    const elbow: V3 = [sx * 0.42, 0.08, 0.36], hand: V3 = [sx * 0.6, 0.06, 0.52];
+    b.seg([sx * 0.2, 0.14, 0.48], elbow, 0.07, 0.058, 5, { ...cloth, ...arm });
+    b.seg(elbow, hand, 0.056, 0.045, 5, { ...cloth, ...arm });
+    b.box(0.08, 0.05, 0.1, o(C.skin, { m: L.Skin, vk: Var.Skin, ...arm, pos: [sx * 0.64, 0.055, 0.56] }));
   }
-  b.box(0.03, 0.02, 0.8, o(C.steel, { m: L.Steel, pos: [0.75, 0.03, 0.3], rot: [0, 0.5, 0] }));
-  return b.build();
+  // the sword lies by the open right hand and turns with the arm
+  const sw = { limb: Limb.ArmR, piv: [0.2, 0.48] as [number, number] };
+  b.box(0.045, 0.015, 0.75, o(C.steel, { m: L.Steel, ...sw, pos: [0.78, 0.03, 0.95], rot: [0, 0.25, 0] }));
+  b.box(0.2, 0.025, 0.035, o(C.iron, { m: L.Steel, ...sw, pos: [0.685, 0.035, 0.6], rot: [0, 0.25, 0] }));
+  return b.build(false);
+}
+
+/** The same fallen man from a distance: tunic, head and four limbs, with the same per-man sprawl. */
+export function corpseGeoLow() {
+  const b = new PartBuilder(Rig.Fallen);
+  const cloth = o(C.team, { m: L.Quilt, team: 1, uv: 0.4 });
+  b.cyl(0.22, 0.17, 0.5, 5, { ...cloth, pos: [0, 0.13, 0.3], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.6] });
+  b.cyl(0.16, 0.26, 0.42, 5, { ...cloth, pos: [0, 0.1, -0.14], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.42] });
+  b.sphere(0.115, 5, 3, o(C.skin, { m: L.Skin, vk: Var.Skin, pos: [0.02, 0.12, 0.68] }));
+  b.cone(0.13, 0.16, 5, o(C.steel, { m: L.Steel, vk: Var.HelmA, pos: [0.02, 0.13, 0.76], rot: [Math.PI / 2, 0, 0] }));
+  for (const sx of [-1, 1]) {
+    b.seg([sx * 0.1, 0.1, -0.2], [sx * 0.2, 0.07, -1.0], 0.085, 0.06, 3, o(C.hose, { m: L.Cloth, vk: Var.Hose, limb: sx < 0 ? Limb.LegL : Limb.LegR, piv: [sx * 0.1, -0.2] }));
+    b.seg([sx * 0.2, 0.12, 0.48], [sx * 0.6, 0.06, 0.52], 0.07, 0.05, 3, { ...cloth, limb: sx < 0 ? Limb.ArmL : Limb.ArmR, piv: [sx * 0.2, 0.48] });
+  }
+  return b.build(false);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -10,14 +10,14 @@ import { Grass } from './grass';
 import { LandData, WxU, groundGeometry, groundMaterial, makeLandData } from './ground';
 import { LandTextures, makeTextures } from './landTextures';
 import { menDepthMaterial, menMaterial, shared } from './menMaterial';
-import { buildingGeo, builderGeo, corpseGeo, houseGeo, unitGeo } from './menModels';
+import { buildingGeo, builderGeo, corpseGeo, corpseGeoLow, houseGeo, unitGeo } from './menModels';
 import { broadleaf, conifer, treeMaterial } from './trees';
 import { waterMaterial } from './water';
 
 const MAX_BLD = 400;
 const OCC_N = 512;
 /** Distance (m, camera to tile edge) inside which trees use the detailed model. */
-const TREE_LOD = 170;
+const TREE_LOD = 110;
 
 function writeYaw(arr: Float32Array, k: number, x: number, y: number, z: number, yaw: number, s: number, sy = s) {
   const c = Math.cos(yaw) * s, n = Math.sin(yaw) * s;
@@ -63,17 +63,23 @@ interface Light {
   sunCol: THREE.Color; sunI: number; sunDir: THREE.Vector3; env: number; hemi: number; exposure: number; shadow: number;
   haze: THREE.Color; water: THREE.Color; skyA: THREE.Color; skyB: THREE.Color; glint: number; banner: THREE.Color; dust: THREE.Color; mud: THREE.Color;
 }
-/** Grey-weather team colours (from the Grey morning prototype). */
-const MUTED = [new THREE.Color(0x4f6fa3), new THREE.Color(0xa8473b)];
+/** Grey-weather team colours. */
+const MUTED = [new THREE.Color(0x3f64a4), new THREE.Color(0x9c2e28)];
+
+/**
+ * Dyes for the golden evening. The low sun is warm and strong, and bright cloth bleaches in the tone curve (red to
+ * orange, blue to lavender), so these are deep, with the hue pushed away from the sun's.
+ */
+const DEEP = [new THREE.Color().setRGB(0.018, 0.085, 0.4), new THREE.Color().setRGB(0.34, 0.008, 0.022)];
 
 const CLEAR: Light = {
-  sunCol: new THREE.Color().setRGB(1.0, 0.76, 0.54), sunI: 6.3, sunDir: SUN_DIR, env: 0.5, hemi: 0.06, exposure: 0.82, shadow: 1,
+  sunCol: new THREE.Color().setRGB(1.0, 0.76, 0.54), sunI: 6.3, sunDir: SUN_DIR, env: 0.5, hemi: 0.06, exposure: 1.08, shadow: 1,
   haze: new THREE.Color().setRGB(0.6, 0.62, 0.66), water: new THREE.Color(0x24434a),
   skyA: new THREE.Color().setRGB(1.05, 0.78, 0.6), skyB: new THREE.Color().setRGB(0.22, 0.36, 0.66), glint: 1,
   banner: new THREE.Color().setRGB(1.0, 0.86, 0.72), dust: new THREE.Color(0xb7a27c), mud: new THREE.Color(0x7d6a4c),
 };
 const GREY: Light = {
-  sunCol: new THREE.Color(0xe9ecee), sunI: 0.7, sunDir: SUN_GREY, env: 2.3, hemi: 0.0, exposure: 1.0, shadow: 0,
+  sunCol: new THREE.Color(0xe9ecee), sunI: 0.7, sunDir: SUN_GREY, env: 2.3, hemi: 0.0, exposure: 1.12, shadow: 0,
   haze: new THREE.Color(GREY_HAZE), water: new THREE.Color(0x47534f),
   skyA: new THREE.Color().setRGB(0.3, 0.33, 0.35), skyB: new THREE.Color().setRGB(0.26, 0.3, 0.33), glint: 0,
   banner: new THREE.Color().setRGB(0.82, 0.84, 0.86), dust: new THREE.Color(0x8c8476), mud: new THREE.Color(0x4f4232),
@@ -102,6 +108,7 @@ export class RealisticScene extends Scene3D {
   declare protected menMat: THREE.MeshStandardMaterial;
   declare protected menDepth: THREE.MeshDepthMaterial;
   declare protected unitMid: THREE.InstancedMesh[];
+  declare protected corpsesLow: THREE.InstancedMesh;
   declare protected seeds: Float32Array;
   declare protected mvB: Float32Array;
   declare protected ftB: Float32Array;
@@ -284,13 +291,14 @@ export class RealisticScene extends Scene3D {
     for (let ty = 0; ty < UNIT_TYPE_COUNT; ty++) {
       this.unitMeshes.push(this.mk(unitGeo(ty, 0), cap(ty)));
       this.unitMid.push(this.mk(unitGeo(ty, 1), cap(ty)));
-      this.unitLow.push(this.mk(unitGeo(ty, 2), cap(ty), false));
+      this.unitLow.push(this.mk(unitGeo(ty, 2), cap(ty)));
     }
     this.bldMeshes = [];
     for (let bt = 0; bt < BUILDING_TYPE_COUNT; bt++) this.bldMeshes.push(this.mk(buildingGeo(bt), MAX_BLD));
     this.corpses = this.mk(corpseGeo(), 2500, false);
+    this.corpsesLow = this.mk(corpseGeoLow(), 2500, false);
     this.builderMesh = this.mk(builderGeo(), 600);
-    this.dyn.add(...this.unitMeshes, ...this.unitMid, ...this.unitLow, ...this.bldMeshes, this.corpses, this.builderMesh);
+    this.dyn.add(...this.unitMeshes, ...this.unitMid, ...this.unitLow, ...this.bldMeshes, this.corpses, this.corpsesLow, this.builderMesh);
 
     const t = this.sim.terrain;
     this.waterMat = waterMaterial(this.land, this.data, this.fx.ground, t, this.sunDirNow, this.wx);
@@ -439,7 +447,7 @@ export class RealisticScene extends Scene3D {
     shared.uWx.value = W;
     // damp morning light: the dyed cloth of men and buildings reads muted (banners keep their full colours)
     for (let i = 0; i < this.teamCol.length; i++) {
-      this.teamCol[i].copy(this.teamBase[i]).lerp(MUTED[i] ?? this.teamBase[i], k);
+      this.teamCol[i].copy(DEEP[i] ?? this.teamBase[i]).lerp(MUTED[i] ?? this.teamBase[i], k);
       this.teamSel[i].copy(this.teamCol[i]).lerp(this.tmpC.setRGB(1, 1, 0.75), 0.55);
     }
     this.skyMat.uniforms.uWeather.value = W;
@@ -497,7 +505,7 @@ export class RealisticScene extends Scene3D {
     for (const m of this.unitMeshes) m.visible = pieces;
     for (const m of this.unitMid) m.visible = pieces;
     for (const m of this.unitLow) m.visible = pieces;
-    this.corpses.visible = this.arrows.visible = this.stones.visible = pieces;
+    this.corpses.visible = this.corpsesLow.visible = this.arrows.visible = this.stones.visible = pieces;
     this.treeMesh.visible = table < 0.5;
     this.wx.uRain.value = this.rainNow * (1 - table);
     if (W > 0.001 && this.frame % 2 === 0) this.updateOcc();
@@ -536,8 +544,8 @@ export class RealisticScene extends Scene3D {
       const d0 = pl[0].constant + 4, d1 = pl[1].constant + 4, d2 = pl[2].constant + 4, d3 = pl[3].constant + 4;
       const cx = cam3.position.x, cy = cam3.position.y, cz = cam3.position.z;
       const H = this.renderer.domElement.clientHeight;
-      const lodFar = H * 0.24, lodFar2 = lodFar * lodFar;
-      const lodNear = H * 0.075, lodNear2 = lodNear * lodNear;
+      const lodFar = H * 0.17, lodFar2 = lodFar * lodFar;
+      const lodNear = H * 0.055, lodNear2 = lodNear * lodNear;
       const mats = meshes.map((ms) => ms.map((m) => m.instanceMatrix.array as Float32Array));
       const cols = meshes.map((ms) => ms.map((m) => (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).array as Float32Array));
       const dats = meshes.map((ms) => ms.map((m) => (m.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute).array as Float32Array));
@@ -669,26 +677,30 @@ export class RealisticScene extends Scene3D {
       this.corpseHead = (this.corpseHead + 1) % CN;
     }
     s.deaths.length = 0;
-    let nc = 0;
-    const carr = this.corpses.instanceMatrix.array as Float32Array;
-    const ccol = this.corpses.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute;
-    const cdat = this.corpses.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute;
+    const cms = [this.corpses, this.corpsesLow], cn = [0, 0];
+    const carr = cms.map((m) => m.instanceMatrix.array as Float32Array);
+    const ccol = cms.map((m) => m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute);
+    const cdat = cms.map((m) => m.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute);
+    const cNear = this.renderer.domElement.clientHeight * 0.06, fp = this.frustum.planes;
     for (let k = 0; k < CN; k++) {
       const o = k * 5;
       if (cd[o + 3] < 0) continue;
       const age = this.time - cd[o + 3];
       if (age > 40) { cd[o + 3] = -1; continue; }
       const sink = age > 30 ? (age - 30) / 10 * 0.4 : 0;
-      writeYaw(carr, nc, cd[o], this.heightAt(cd[o], cd[o + 1]) - sink, cd[o + 1], cd[o + 2], 1);
+      const x = cd[o], z = cd[o + 1], y = this.heightAt(x, z);
+      let seen = pieces;
+      for (let p = 0; p < 4 && seen; p++) { const pn = fp[p].normal; seen = pn.x * x + pn.y * y + pn.z * z + fp[p].constant > -2; }
+      if (!seen) continue;
+      const l = (x - cp.x) ** 2 + (y - cp.y) ** 2 + (z - cp.z) ** 2 < cNear * cNear ? 0 : 1;
+      const nc = cn[l]++;
+      writeYaw(carr[l], nc, x, y - sink, z, cd[o + 2], 1);
       const c = this.teamCol[cd[o + 4]];
       // the fallen: team cloth soiled and darkened toward the mud they lie in
-      ccol.setXYZ(nc, c.r * 0.3 + 0.13, c.g * 0.3 + 0.11, c.b * 0.3 + 0.08);
-      cdat.setXYZW(nc, hash01(k + 5), 0, 0, 0);
-      nc++;
+      ccol[l].setXYZ(nc, c.r * 0.45 + 0.045, c.g * 0.45 + 0.036, c.b * 0.45 + 0.026);
+      cdat[l].setXYZW(nc, hash01(k + 5), 0, 0, 0);
     }
-    this.corpses.count = nc;
-    this.corpses.instanceMatrix.needsUpdate = true;
-    ccol.needsUpdate = true; cdat.needsUpdate = true;
+    cms.forEach((m, l) => flush(m, cn[l]));
 
     // ---- villages
     if (this.flags) {

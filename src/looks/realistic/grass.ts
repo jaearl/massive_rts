@@ -106,7 +106,7 @@ ${LAND_GLSL}
   vec3 cd = textureLod(uAlb, vec3(rootXZ * uSD, 1.0), 6.0).rgb;
   vec3 bc = mix(cg, cd, wDry) * (0.86 + 0.28 * m1.g);
   bc = mix(bc, bc * vec3(1.08, 1.0, 0.8), (m2.r - 0.5) * 0.6);
-  bc = mix(bc, vec3(dot(bc, vec3(0.3, 0.59, 0.11))), 0.12 + 0.3 * uWx) * (1.0 - 0.1 * uWx);
+  bc = mix(bc, vec3(dot(bc, vec3(0.3, 0.59, 0.11))) * vec3(1.12, 1.0, 0.78), 0.34 + 0.2 * uWx) * (1.0 - 0.1 * uWx);
   vColor = bc * mix(0.55, 1.45, y) * (0.8 + 0.4 * aRnd.y) * mix(1.0, 1.15, ga.a);
 `)
         .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);');

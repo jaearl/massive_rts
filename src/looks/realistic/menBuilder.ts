@@ -12,8 +12,8 @@ export enum Limb {
 export enum Var {
   None = 0, Skin, Hair, HelmA, HelmB, NoHelm, Hose, Coat, Leather, Cloth,
 }
-/** Rig: how the whole model moves (0 foot soldier, 1 horse and rider, 2 static). */
-export enum Rig { Foot = 0, Horse = 1, Static = 2 }
+/** Rig: how the whole model moves (0 foot soldier, 1 horse and rider, 2 static, 3 fallen man with loose limbs). */
+export enum Rig { Foot = 0, Horse = 1, Static = 2, Fallen = 3 }
 
 export interface PartOpts {
   c: number;            // base colour (sRGB hex)
