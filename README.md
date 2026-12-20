@@ -243,6 +243,7 @@ Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
 ### Prototypes
 
 **On the map**
+- The map is a wargame table: a sculpted board in a wooden frame, towns on scenic bases and armies as painted miniatures whose base rims show their side. It is drawn in `src/campaign/realm/mapView.ts`; the table and the things lying on it are in `tabletop.ts`.
 - Scroll in on (or double-click) any battle, town or army to go down to it; scroll out or press M to come back. Space pauses on the map; in the close-up view P pauses and Space shows placements. A marching army keeps marching while you watch it, and if somebody attacks the place you are looking at, you are there for the battle.
 - **Towns run themselves.** People settle, and the town builds as they do: houses one after another, then a barracks, an archery range, a market, stables, a church, a siege workshop, towers, and walls from 3,000 people (12 days). It goes from hamlet to village, town, city and great city. Visit one to watch: crews walk to the sites and hammer, and everything rises bit by bit. The rules are in `src/campaign/realm/town.ts`.
 - **Armies raise themselves.** Every town trains battalions while there is gold. They join an army resting there; 4 battalions without one make a new army, or march out to reinforce the weakest army when there are already 6. Both sides live by the same rules.

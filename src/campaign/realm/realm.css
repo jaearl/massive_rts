@@ -4,6 +4,7 @@
 .blue { color: #8db8ff; } .redf { color: #ff8d7e; } .grey { color: #dccb9c; }
 .field, .mapbox { overflow: hidden; } .field { visibility: hidden; }
 .mapbox canvas { cursor: inherit; }
+.mapbox::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at 50% 46%, transparent 55%, rgba(10, 5, 2, 0.5)); } /* lamplight */
 
 /* a few wisps of cloud drift past while the map and the field fade into each other */
 .clouds { position: fixed; inset: -30%; pointer-events: none; opacity: 0; transition: opacity 0.6s ease-in, transform 1.1s ease-out; will-change: opacity, transform; overflow: hidden; }
@@ -54,7 +55,10 @@
 .rlabels { position: absolute; inset: 0; overflow: hidden; }
 .rlabels > div { position: absolute; left: 0; top: 0; white-space: nowrap; }
 .tl b, .tl span { display: block; transform: translateX(-50%); width: max-content; }
-.tl { font-family: Georgia, serif; color: #2a1a0c; text-shadow: 0 0 3px #f1dfb5, 0 0 3px #f1dfb5, 0 0 5px #f1dfb5, 0 0 8px #f1dfb5; line-height: 1.1; }
+.tl { font-family: Georgia, serif; color: #2a1a0c; line-height: 1.15; }
+/* name cards, propped up beside the model */
+.tl b { background: linear-gradient(#f6ebcd, #e4d3a6); padding: 2px 9px 1px; border-radius: 2px; box-shadow: 0 2px 5px rgba(0, 0, 0, 0.55); border-bottom: 3px solid #9c8a5e; } .tl.blue b { border-bottom-color: #2f62b5; } .tl.redf b { border-bottom-color: #b0352c; }
+.tl span { color: #fff6de; text-shadow: 0 1px 2px #000, 0 0 4px #000; margin-top: 2px; }
 .tl b { font-size: 14px; } .tl.capital b { font-size: 18px; letter-spacing: 0.04em; } .tl span { font: 11px 'Segoe UI', sans-serif; opacity: 0.85; }
 .tl.blue b { color: #163a7c; } .tl.redf b { color: #851f16; } .tl.sel b { text-decoration: underline; }
 .al { display: flex; width: 0; justify-content: center; }

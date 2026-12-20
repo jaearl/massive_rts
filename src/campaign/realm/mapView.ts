@@ -1,10 +1,12 @@
-// The campaign map: a painted parchment relief of Harrowmere with towns, forests and little armies marching across it.
+// The campaign map: a wargame table. Harrowmere as a sculpted, flocked board with model towns and painted miniatures on round bases.
 import { CHURCH, WORKS } from './town';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { UNIT_STATS } from '../../core/config';
 import { fbm, rng } from '../../core/terrain';
-import { ModelBuilder, teamMaterial, unitGeometry } from '../../render/models';
+import { ModelBuilder, unitGeometry } from '../../render/models';
 import type { Army, Campaign, Town } from './campaign';
+import { setTable } from './tabletop';
 import { BLUE, P2, RED, RH, RIVER, ROAD_LINES, RW } from './map';
 
 export const BLUE_INK = 0x2f62b5, RED_INK = 0xb0352c, GREY_INK = 0xb59f6c;
@@ -15,14 +17,31 @@ export const mapZoom = (dist: number) => Math.log(FAR / dist) / Math.log(FAR / N
 export const mapDist = (zoom: number) => Math.exp(Math.log(FAR) * (1 - zoom) + Math.log(NEAR) * zoom);
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
+/** Where the lamp is, and the axes of the picture it sees. */
+const LAMP = new THREE.Vector3(-0.55, 0.75, -0.5).normalize(), LAMP_R = new THREE.Vector3(0, 1, 0).cross(LAMP).normalize(), LAMP_U = LAMP.clone().cross(LAMP_R);
+
 const GROUND_VS = /* glsl */`
+#include <common>
+#include <shadowmap_pars_vertex>
 varying vec3 vP;
-void main() { vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+void main() {
+  vP = position;
+  vec3 transformedNormal = normalMatrix * vec3(0.0, 1.0, 0.0);
+  vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * viewMatrix * worldPosition;
+  #include <shadowmap_vertex>
+}`;
 const GROUND_FS = /* glsl */`
+#include <common>
+#include <packing>
+#include <bsdfs>
+#include <lights_pars_begin>
+#include <shadowmap_pars_fragment>
+#include <shadowmask_pars_fragment>
 #define RWF ${RW}.0
 #define RHF ${RH}.0
 varying vec3 vP;
-uniform sampler2D uA; uniform sampler2D uB; uniform sampler2D uId; uniform sampler2D uRoad; uniform sampler2D uRiver; uniform vec4 uOwner[16]; uniform float uTime; uniform float uDist;
+uniform sampler2D uA; uniform sampler2D uB; uniform sampler2D uId; uniform sampler2D uRoad; uniform sampler2D uRiver; uniform vec4 uOwner[16]; 
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }
@@ -39,26 +58,20 @@ void main() {
   float n1 = fb(p * 0.035), n2 = fb(p * 0.16 + 3.0), n3 = fb(p * 0.9);
   // crags: broken ridges on the high ground
   float crag = smoothstep(12.0, 28.0, h);
-  if (crag > 0.0) { vec2 cp = p * 0.11 + n2; float r0 = abs(fb(cp) - 0.5), rx = abs(fb(cp + vec2(0.12, 0.0)) - 0.5), rz = abs(fb(cp + vec2(0.0, 0.12)) - 0.5); N = normalize(N + vec3(rx - r0, 0.0, rz - r0) * 7.0 * crag); }
-  vec3 ink = vec3(0.23, 0.15, 0.085);
-  vec3 parch = vec3(0.80, 0.69, 0.47) * (0.9 + 0.2 * n1) * (0.95 + 0.1 * n3);
-  // washes: meadows, downs, bare heights
-  float low = 1.0 - smoothstep(6.0, 17.0, h);
-  vec3 c = mix(parch, vec3(0.55, 0.60, 0.30), (0.30 + 0.35 * n2) * low);
-  c = mix(c, vec3(0.70, 0.55, 0.33), smoothstep(10.0, 20.0, h) * 0.6);
-  c = mix(c, vec3(0.50, 0.42, 0.35), smoothstep(22.0, 42.0, h + n2 * 8.0) * 0.85);
-  c = mix(c, vec3(0.92, 0.89, 0.82), smoothstep(44.0, 56.0, h + n2 * 9.0) * 0.8);
-  c = mix(c, vec3(0.27, 0.36, 0.17), smoothstep(0.12, 0.7, a.g) * 0.72);
-  // light from the north-west, and ink hatching on the far slopes
-  float sh = dot(N, normalize(vec3(-0.55, 0.75, -0.5)));
-  c *= mix(0.42, 1.0, clamp(sh / 0.75, 0.0, 1.15));
-  float steep = smoothstep(0.25, 0.6, 1.0 - N.y) * smoothstep(0.55, 0.2, sh);
-  float hatch = smoothstep(0.62, 0.8, abs(fract((p.x * 0.8 + p.y * 0.6 + n2 * 4.0) * 0.36) - 0.5) * 2.0);
-  c = mix(c, ink, steep * hatch * 0.5 * smoothstep(2.2, 0.6, px));
-  // contour lines
-  float hc = h / 5.0, cl = 1.0 - min(abs(fract(hc + 0.5) - 0.5) / max(fwidth(hc), 1e-4), 1.0);
-  c = mix(c, ink, cl * 0.13 * step(0.5, h));
-  // whose land: a wash over the province, a strong band along the frontier
+  if (crag > 0.0) { vec2 cp = p * 0.11 + n2; float r0 = abs(fb(cp) - 0.5), rx = abs(fb(cp + vec2(0.12, 0.0)) - 0.5), rz = abs(fb(cp + vec2(0.0, 0.12)) - 0.5); N = normalize(N + vec3(rx - r0, 0.0, rz - r0) * mix(6.0, 2.2, smoothstep(0.5, 2.2, px)) * crag); }
+  float grain = noise(p * 3.4) * 0.6 + noise(p.yx * 7.1) * 0.4, fine = smoothstep(0.9, 0.15, px); // single tufts and grains, from near only
+  // static grass over painted plaster: green on the low ground, straw patches, then earth, bare rock and snow
+  vec3 c = mix(vec3(0.36, 0.45, 0.18), vec3(0.50, 0.56, 0.25), smoothstep(0.3, 0.7, n2));
+  c = mix(c, vec3(0.66, 0.60, 0.33), smoothstep(0.52, 0.72, n1) * 0.6);
+  c = mix(c, vec3(0.24, 0.31, 0.12), smoothstep(0.12, 0.7, a.g) * 0.75);
+  c *= 0.9 + 0.2 * n3;
+  c *= 1.0 + (grain - 0.5) * 0.6 * fine;
+  vec3 earth = vec3(0.50, 0.38, 0.23) * (0.8 + 0.4 * n3);
+  c = mix(c, earth, smoothstep(0.35, 0.75, smoothstep(9.0, 22.0, h) + (n2 - 0.5) * 0.9));
+  vec3 rock = mix(vec3(0.43, 0.41, 0.38), vec3(0.68, 0.65, 0.59), smoothstep(0.35, 0.75, n3 * 0.6 + N.y * 0.35)); // dry-brushed
+  c = mix(c, rock, smoothstep(19.0, 32.0, h + n2 * 8.0));
+  c = mix(c, vec3(0.95, 0.96, 0.97), smoothstep(44.0, 52.0, h + n2 * 9.0) * smoothstep(0.45, 0.75, N.y));
+  // whose land: paint brushed over the flock, strong along the frontier
   vec4 id = texture2D(uId, (p + 0.5) / vec2(RWF, RHF)) * 255.0;
   vec4 o1 = uOwner[int(id.r + 0.5)], o2 = uOwner[int(id.g + 0.5)];
   float land = smoothstep(0.1, 0.8, h);
@@ -66,50 +79,48 @@ void main() {
   bool front = o1.a != o2.a;
   float lum = dot(c, vec3(0.3, 0.59, 0.11));
   float own = step(0.5, o1.a);
-  c = mix(c, o1.rgb * (0.45 + lum * 0.95), land * own * (0.17 + (front ? 0.5 * (1.0 - smoothstep(0.0, 13.0, bd)) : 0.0)));
-  float line = 1.0 - smoothstep(0.0, 1.0, (bd - max(0.8, px * 0.7)) / max(px, 0.4));
-  float dash = front ? 1.0 : step(0.5, fract((p.x + p.y) * 0.3)) * 0.22;
-  c = mix(c, ink, line * land * dash * 0.75);
-  // roads: pale dust between two ink lines
-  float rw = max(1.0, px * 0.8), rd = a.a + (n3 - 0.5) * 0.25;
-  c = mix(c, ink, (1.0 - smoothstep(rw + 0.35, rw + 0.35 + max(px, 0.35), rd)) * 0.65 * land);
-  c = mix(c, vec3(0.86, 0.74, 0.50), 1.0 - smoothstep(rw - 0.2, rw + max(px, 0.2) * 0.6, rd));
-  // water
+  c = mix(c, o1.rgb * (0.5 + lum * 1.1), land * own * (0.14 + (front ? 0.42 * (1.0 - smoothstep(0.0, 8.0, bd)) * (0.45 + 0.55 * smoothstep(0.3, 0.5, abs(fract((p.x - p.y) * 0.13) - 0.5) * 2.0)) : 0.0)));
+  float line = 1.0 - smoothstep(0.0, 1.0, (bd - max(0.7, px * 0.6)) / max(px, 0.4));
+  c = mix(c, vec3(0.93, 0.89, 0.76), line * land * (front ? 0.7 : 0.0));
+  // roads of sand, pressed into the flock
+  float rw = max(1.25, px * 0.9), rd = a.a + (n3 - 0.5) * 0.7;
+  c = mix(c, vec3(0.30, 0.23, 0.13), (1.0 - smoothstep(rw + 0.2, rw + 1.0 + px * 0.4, rd)) * 0.7 * land);
+  c = mix(c, vec3(0.80, 0.69, 0.48) * (0.88 + 0.2 * n3) * (1.0 + (grain - 0.5) * 0.2 * fine), 1.0 - smoothstep(rw - 0.5, rw + 0.2 + px * 0.5, rd));
+  // light from the north-west, and the shadows of whatever stands on the board
+  vec3 L = normalize(vec3(-0.55, 0.75, -0.5));
+  float sh = clamp(dot(N, L) / 0.75, 0.0, 1.2), lit = getShadowMask();
+  c *= mix(vec3(0.36, 0.36, 0.42), vec3(1.06, 1.02, 0.94), sh * lit);
+  // water: poured resin, deep in the middle, with a glossy skin and white painted shores
   float shore = h - 0.35;
   float wet = 1.0 - smoothstep(-0.15, 0.15 + px * 0.05, shore);
-  float rv = a.b + (n3 - 0.5) * 0.7;
-  float rwid = 2.5, river = (1.0 - smoothstep(rwid, rwid + max(0.5, px), rv));
-  c = mix(c, ink, (1.0 - smoothstep(rwid + 0.6, rwid + 0.6 + max(0.5, px), rv)) * 0.55);
-  c = mix(c, ink, (1.0 - smoothstep(0.0, 0.8, abs(shore) / max(fwidth(h), 0.03))) * 0.5);
-  vec3 wat = mix(vec3(0.36, 0.50, 0.52), vec3(0.24, 0.37, 0.43), smoothstep(0.0, -5.0, h)) * (0.94 + 0.12 * n1);
-  float rings = smoothstep(0.75, 0.95, sin(h * 5.5 + uTime * 0.5 + n2 * 2.0)) * smoothstep(-5.0, -0.3, h) * 0.35;
-  wat = mix(wat, vec3(0.75, 0.80, 0.74), rings);
-  vec3 rwat = vec3(0.33, 0.47, 0.50) * (0.95 + 0.12 * sin(p.y * 0.5 - uTime * 1.6));
-  c = mix(c, rwat, river);
-  c = mix(c, wat, wet);
+  float rv = a.b + (n3 - 0.5) * 0.7, rwid = 2.5;
+  float river = 1.0 - smoothstep(rwid, rwid + max(0.5, px), rv);
+  c = mix(c, vec3(0.30, 0.24, 0.15), (1.0 - smoothstep(rwid + 0.5, rwid + 1.4 + px, rv)) * 0.7);
+  vec3 wat = mix(vec3(0.20, 0.47, 0.50), vec3(0.05, 0.20, 0.30), smoothstep(-0.2, -5.0, h));
+  wat = mix(wat, mix(vec3(0.10, 0.31, 0.38), vec3(0.22, 0.48, 0.50), smoothstep(0.6, 2.5, rv)), river * (1.0 - wet));
+  vec2 wp = p * 0.22 + vec2(n1 * 2.0, 0.0);
+  float w0 = fb(wp), wx = fb(wp + vec2(0.2, 0.0)) - w0, wz = fb(wp + vec2(0.0, 0.2)) - w0;
+  vec3 Nw = normalize(vec3(-wx, 0.0, -wz) * mix(1.3, 0.3, smoothstep(0.4, 1.8, px)) + vec3(0.0, 1.0, 0.0)), V = normalize(cameraPosition - vP);
+  wat += vec3(0.10, 0.11, 0.11) * smoothstep(0.02, 0.1, wx + wz) * smoothstep(1.8, 0.4, px);
+  wat += vec3(1.0, 0.93, 0.78) * (pow(max(0.0, dot(Nw, normalize(L + V))), 90.0) * 0.4 + pow(max(0.0, dot(Nw, normalize(vec3(0.25, 0.8, -0.6) + V))), 40.0) * 0.16);
+  wat *= mix(0.62, 1.0, lit);
+  c = mix(c, wat, max(wet, river));
+  float foam = wet * smoothstep(-0.75, -0.2, h + (n3 - 0.5) * 0.5);
+  c = mix(c, vec3(0.90, 0.94, 0.92), foam * 0.75);
   // bridges where roads meet the river
-  float br = (1.0 - smoothstep(1.3, 1.7, a.a)) * (1.0 - smoothstep(4.2, 4.8, a.b));
-  c = mix(c, vec3(0.45, 0.33, 0.20) * (0.8 + 0.3 * step(0.5, fract(p.x * 0.9))), br);
-  // clouds passing over the realm
-  float cloud = smoothstep(0.5, 0.75, fb(p * 0.006 + vec2(uTime * 0.006, uTime * 0.002)));
-  c *= 1.0 - 0.2 * cloud;
-  // the sheet: worn edges on a dark table
-  vec2 q = min(p, vec2(${RW}.0, ${RH}.0) - p);
-  float edge = min(q.x, q.y) + (fb(p * 0.08) - 0.5) * 14.0;
-  c = mix(c, vec3(0.36, 0.24, 0.13), (1.0 - smoothstep(0.0, 26.0, edge)) * 0.7);
-  if (edge < 1.0) discard;
+  float br = (1.0 - smoothstep(1.5, 1.9, a.a)) * (1.0 - smoothstep(4.2, 4.8, a.b));
+  c = mix(c, vec3(0.50, 0.36, 0.21) * (0.75 + 0.35 * step(0.25, fract(p.x * 0.9))), br);
   gl_FragColor = vec4(c, 1.0); // painted directly in display colours
 }`;
 
 const FLAG_VS = /* glsl */`
 attribute vec3 iColor; attribute vec2 iKind;
 attribute float part;
-uniform float uTime;
 varying vec2 vUv; varying float vPart; varying vec3 vC; varying float vS; varying float vK;
 void main() {
   vec3 p = position; float w = 0.0;
-  if (part > 0.5) { w = sin(uTime * 4.0 + iKind.x - uv.x * 4.5); p.z += w * 0.28 * uv.x; p.y -= uv.x * 0.22; }
-  vUv = uv; vPart = part; vC = iColor; vK = iKind.y; vS = part > 0.5 ? 0.88 + 0.16 * w * uv.x : 1.0;
+  if (part > 0.5) { w = sin(iKind.x - uv.x * 5.5); p.z += w * 0.34 * uv.x; p.y -= uv.x * 0.16; } // cast in metal, so it never stirs
+  vUv = uv; vPart = part; vC = iColor; vK = iKind.y; vS = part > 0.5 ? 0.95 + 0.28 * cos(iKind.x - uv.x * 5.5) * uv.x : 1.0;
   gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(p, 1.0);
 }`;
 const FLAG_FS = /* glsl */`
@@ -150,6 +161,7 @@ function lineTexture(lines: P2[][], range: number) {
 
 function flagGeometry() {
   const geos: [THREE.BufferGeometry, number][] = [
+    [new THREE.CylinderGeometry(0.75, 0.82, 0.24, 18).translate(0, 0.12, 0), 0],
     [new THREE.BoxGeometry(0.16, 6, 0.16).translate(0, 3, 0), 0],
     [new THREE.ConeGeometry(0.2, 0.6, 4).translate(0, 6.2, 0), 0],
     [new THREE.PlaneGeometry(3.4, 2.1, 10, 2).translate(1.75, 4.8, 0), 1],
@@ -168,7 +180,7 @@ function flagGeometry() {
 
 /** Town models: a town gets its ring of walls once it has grown. */
 /** Pieces a town on the map is put together from: keep, wall piece (a tower and the stretch to the next), house, church. */
-const KEEP = 0, WALL = 1, HOUSE = 2, CHURCH_M = 3;
+const KEEP = 0, WALL = 1, HOUSE = 2, CHURCH_M = 3, BASE = 4;
 const WALL_N = 10, MAP_HOUSES = 60;
 function townParts() {
   const stone = 0xb9ad94, dark = 0x8d8371, plaster = 0xd8c9a4, M = () => new ModelBuilder('lowpoly');
@@ -180,7 +192,22 @@ function townParts() {
   const wall = M().cyl(0.8, 0.9, 3.4, 7, stone, false, [0, 1.7, 0]).cone(1.1, 1.5, 7, 0xffffff, true, [0, 4.1, 0]).box(L * 7.4, 2, 0.6, dark, false, [L * 3.7, 1, 0]);
   const house = M().box(1.3, 0.9, 1, plaster, false, [0, 0.45, 0]).box(1.5, 0.78, 0.78, 0xffffff, true, [0, 0.95, 0], [Math.PI / 4, 0, 0]);
   const church = M().box(2.1, 1.3, 1.1, stone, false, [0.3, 0.65, 0]).box(2.2, 0.85, 0.85, 0x6b4a36, false, [0.3, 1.35, 0], [Math.PI / 4, 0, 0]).box(0.9, 2.7, 0.9, stone, false, [-1.1, 1.35, 0]).cone(0.75, 1.9, 4, 0x5d4a40, false, [-1.1, 3.6, 0], [0, Math.PI / 4, 0]);
-  return [keep, wall, house, church].map((m) => m.build());
+  // the scenic base it is all glued to, its rim in the owner's colour
+  const base = M().cyl(1, 1.05, 1.1, 48, 0xffffff, true, [0, 0.25, 0]).cyl(0.955, 0.955, 0.3, 48, 0x8c7650, false, [0, 0.78, 0]);
+  return [keep, wall, house, church, base].map((m) => m.build());
+}
+
+/** A painted miniature: the soldier on a round base with a rim in his side's colour. */
+function miniature(type: number) {
+  const r = type === 3 ? 1.05 : type === 4 ? 1.15 : 0.62, z = type === 3 ? 0.1 : 0, b = new ModelBuilder('lowpoly');
+  b.cyl(r, r * 1.08, 0.2, 18, 0xffffff, true, [0, 0.1, z]).cyl(r * 0.9, r * 0.9, 0.06, 18, 0x66713a, false, [0, 0.23, z]);
+  return mergeGeometries([b.build(), unitGeometry(type, 'lowpoly').translate(0, 0.24, 0)])!;
+}
+/** Satin varnish over acrylics; each piece is tinted in its owner's colour where its mask says so. */
+function paintMaterial() {
+  const m = new THREE.MeshPhongMaterial({ vertexColors: true, flatShading: true, specular: 0x4a4438, shininess: 26 });
+  m.onBeforeCompile = (sh) => { sh.vertexShader = 'attribute float teamMask;\nattribute vec3 iColor;\n' + sh.vertexShader.replace('#include <color_vertex>', 'vColor = mix(color.rgb, color.rgb * iColor, teamMask);'); };
+  return m;
 }
 
 interface Fig { type: number; x: number; z: number; yaw: number; ph: number; }
@@ -192,13 +219,13 @@ export class MapView {
   readonly renderer: THREE.WebGLRenderer;
   readonly camera: THREE.PerspectiveCamera;
   private scene = new THREE.Scene();
+  private lamp: THREE.DirectionalLight; private flames: THREE.Mesh[];
   private ground: THREE.ShaderMaterial;
   private owners: THREE.Vector4[];
   private towns: THREE.InstancedMesh[] = [];
   private figs: THREE.InstancedMesh[] = [];
   private flags: THREE.InstancedMesh; private flagCol: THREE.InstancedBufferAttribute; private flagKind: THREE.InstancedBufferAttribute;
   private flagMat: THREE.ShaderMaterial;
-  private shadow: THREE.InstancedMesh;
   private path: THREE.Mesh; private pathPos = new Float32Array(9000 * 3); private pathCol = new Float32Array(9000 * 4);
   private ring: THREE.Mesh; private ring2: THREE.Mesh; private ping: THREE.Mesh; private puffs: THREE.InstancedMesh;
   private vis = new Map<number, ArmyVis>();
@@ -211,13 +238,14 @@ export class MapView {
   constructor(private world: Campaign, private container: HTMLElement) {
     const r = this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     r.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(r.domElement);
     this.camera = new THREE.PerspectiveCamera(45, 1, 4, 4000);
-    this.scene.background = new THREE.Color(0x1d140d);
-    this.scene.add(new THREE.HemisphereLight(0xfff3d8, 0x7a6448, 2.1));
-    const sun = new THREE.DirectionalLight(0xffe9c4, 2.4);
-    sun.position.set(-0.55, 0.75, -0.5);
-    this.scene.add(sun);
+    this.scene.background = new THREE.Color(0x0b0705);
+    this.scene.add(new THREE.HemisphereLight(0xf4ead8, 0x6b5238, 1.55));
+    const sun = this.lamp = new THREE.DirectionalLight(0xffe6bf, 2.9);
+    sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0006; sun.shadow.radius = 2.5;
+    this.scene.add(sun, sun.target);
 
     const R = world.realm, n = R.n, m = R.m;
     // ---- field textures
@@ -245,27 +273,29 @@ export class MapView {
     idTex.needsUpdate = bTex.needsUpdate = true;
     this.owners = Array.from({ length: 16 }, () => new THREE.Vector4());
     this.ground = new THREE.ShaderMaterial({
+      lights: true,
       uniforms: {
+        ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
         uA: { value: half((k) => [R.height[k], R.forest[k], R.river[k], R.road[k]]) },
         uB: { value: bTex },
         uRoad: { value: lineTexture(ROAD_LINES, 6) }, uRiver: { value: lineTexture([RIVER], 10) },
-        uId: { value: idTex }, uOwner: { value: this.owners }, uTime: { value: 0 }, uDist: { value: 1 },
+        uId: { value: idTex }, uOwner: { value: this.owners },
       },
       vertexShader: GROUND_VS, fragmentShader: GROUND_FS,
     });
     const g = new THREE.PlaneGeometry(RW, RH, n - 1, m - 1).rotateX(-Math.PI / 2).translate(RW / 2, 0, RH / 2);
     const P = g.getAttribute('position') as THREE.BufferAttribute;
     for (let k = 0; k < P.count; k++) P.setY(k, Math.max(0, R.heightAt(P.getX(k), P.getZ(k))));
-    this.scene.add(new THREE.Mesh(g, this.ground));
-    const table = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000).rotateX(-Math.PI / 2).translate(RW / 2, -3, RH / 2), new THREE.MeshBasicMaterial({ color: 0x2a1c12 }));
-    this.scene.add(table);
-
-    const mat = teamMaterial();
+    const board = new THREE.Mesh(g, this.ground);
+    board.receiveShadow = true;
+    this.scene.add(board);
+    const mat = paintMaterial();
+    this.flames = setTable(this.scene, mat, (x, z) => this.h(clamp(x, 0, RW), clamp(z, 0, RH)));
     const inst = (geo: THREE.BufferGeometry, count: number) => {
       const col = new THREE.InstancedBufferAttribute(new Float32Array(count * 3).fill(1), 3).setUsage(THREE.DynamicDrawUsage);
       geo.setAttribute('iColor', col);
       const me = new THREE.InstancedMesh(geo, mat, count);
-      me.frustumCulled = false; me.count = 0;
+      me.frustumCulled = false; me.count = 0; me.castShadow = me.receiveShadow = true;
       me.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       this.scene.add(me);
       return me;
@@ -289,22 +319,19 @@ export class MapView {
       }
     }
     // ---- towns
-    const most = [15, 15 * WALL_N, 15 * MAP_HOUSES, 15];
+    const most = [15, 15 * WALL_N, 15 * MAP_HOUSES, 15, 15];
     this.towns = townParts().map((g, i) => inst(g, most[i]));
     // ---- army figures, banners, blob shadows
-    for (let ty = 0; ty < 5; ty++) this.figs.push(inst(unitGeometry(ty, 'lowpoly'), MAX_FIG));
+    for (let ty = 0; ty < 5; ty++) this.figs.push(inst(miniature(ty), MAX_FIG));
     const fg = flagGeometry();
     this.flagCol = new THREE.InstancedBufferAttribute(new Float32Array(MAX_FLAG * 3), 3).setUsage(THREE.DynamicDrawUsage);
     this.flagKind = new THREE.InstancedBufferAttribute(new Float32Array(MAX_FLAG * 2), 2).setUsage(THREE.DynamicDrawUsage);
     fg.setAttribute('iColor', this.flagCol); fg.setAttribute('iKind', this.flagKind);
-    this.flagMat = new THREE.ShaderMaterial({ uniforms: { uTime: { value: 0 } }, vertexShader: FLAG_VS, fragmentShader: FLAG_FS, side: THREE.DoubleSide });
+    this.flagMat = new THREE.ShaderMaterial({ vertexShader: FLAG_VS, fragmentShader: FLAG_FS, side: THREE.DoubleSide });
     this.flags = new THREE.InstancedMesh(fg, this.flagMat, MAX_FLAG);
-    this.flags.frustumCulled = false;
-    const disc = new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2);
-    this.shadow = new THREE.InstancedMesh(disc, new THREE.MeshBasicMaterial({ color: 0x1a0f06, transparent: true, opacity: 0.28, depthWrite: false, depthTest: false }), 800);
-    this.shadow.frustumCulled = false; this.shadow.renderOrder = 2;
-    this.puffs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xcdb58a, transparent: true, opacity: 0.35, depthWrite: false }), 60);
-    this.puffs.frustumCulled = false; this.puffs.renderOrder = 4;
+    this.flags.frustumCulled = false; this.flags.castShadow = true;
+    this.puffs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshLambertMaterial({ color: 0xf0e9dc, emissive: 0x3a342c }), 90);
+    this.puffs.frustumCulled = false; this.puffs.castShadow = this.puffs.receiveShadow = true;
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.BufferAttribute(this.pathPos, 3).setUsage(THREE.DynamicDrawUsage));
     pg.setAttribute('color', new THREE.BufferAttribute(this.pathCol, 4).setUsage(THREE.DynamicDrawUsage));
@@ -316,7 +343,7 @@ export class MapView {
     this.ring2.renderOrder = 5;
     this.ping = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 48).rotateX(-Math.PI / 2), ringMat(0xffffff));
     this.ring.renderOrder = 5; this.ping.renderOrder = 6;
-    this.scene.add(this.shadow, this.path, this.ring, this.ring2, this.ping, this.puffs, this.flags);
+    this.scene.add(this.path, this.ring, this.ring2, this.ping, this.puffs, this.flags);
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -329,14 +356,26 @@ export class MapView {
   }
 
   h(x: number, z: number) { return Math.max(0, this.world.realm.heightAt(x, z)); }
+  /** What a piece put down here stands on: the board, or the base of a town. */
+  private on(x: number, z: number) {
+    const s = 0.75 + this.scale * 0.42;
+    for (const t of this.world.towns) if (Math.hypot(t.x - x, t.z - z) < (t.def.kind === 'capital' ? 8.8 : 7.4) * 1.2 * s) return Math.max(this.h(x, z), this.h(t.x, t.z) + 0.9 * s);
+    return this.h(x, z);
+  }
 
-  /** Put the camera over a point. Higher up it looks more straight down, like a map; lower it leans in. */
+  /** Put the camera over a point: somebody standing at the table, leaning in as he comes closer. */
   look(x: number, z: number, d: number, yaw: number) {
-    const pitch = 1.22 - 0.3 * Math.pow(clamp(mapZoom(d), 0, 1), 1.4), y = this.h(x, z), c = Math.cos(pitch) * d;
+    const pitch = 1.1 - 0.18 * Math.pow(clamp(mapZoom(d), 0, 1), 1.4), y = this.h(x, z), c = Math.cos(pitch) * d;
     this.camera.position.set(x + Math.sin(yaw) * c, y + Math.sin(pitch) * d, z + Math.cos(yaw) * c);
     this.camera.lookAt(x, y, z);
     this.camera.updateMatrixWorld();
     this.scale = clamp(Math.pow(d / 120, 0.72), 0.75, 2.9);
+    // shadows are drawn for what is in view, in steps of size and whole texels, so they don't crawl as the view moves
+    const E = 1.2 * Math.pow(1.3, Math.ceil(Math.log(d) / Math.log(1.3))), sc = this.lamp.shadow.camera, t = (2 * E) / 2048;
+    if (sc.right !== E) { sc.left = sc.bottom = -E; sc.right = sc.top = E; sc.near = 10; sc.far = 4000; sc.updateProjectionMatrix(); this.lamp.shadow.normalBias = t * 0.9; }
+    const f = this.v.set(x, 0, z), a = Math.round(f.dot(LAMP_R) / t) * t, b = Math.round(f.dot(LAMP_U) / t) * t;
+    this.lamp.target.position.set(0, 0, 0).addScaledVector(LAMP_R, a).addScaledVector(LAMP_U, b);
+    this.lamp.position.copy(this.lamp.target.position).addScaledVector(LAMP, 2000);
   }
 
   project(x: number, y: number, z: number) {
@@ -419,9 +458,7 @@ export class MapView {
   render(dt: number, sel: Army | null, selTown: Town | null, over: Army | Town | null = null) {
     this.time += dt;
     const w = this.world, S = this.scale, T = this.time;
-    this.ground.uniforms.uTime.value = T % 5000;
-    this.flagMat.uniforms.uTime.value = T % 5000;
-    let nf = 0, ns = 0;
+    let nf = 0;
     const flag = (x: number, y: number, z: number, s: number, o: number, ph: number) => {
       if (nf >= MAX_FLAG) return;
       const yaw = Math.atan2(this.camera.position.x - x, this.camera.position.z - z);
@@ -431,24 +468,22 @@ export class MapView {
       this.flagKind.setXY(nf, ph, o === BLUE ? 0 : o === RED ? 1 : 2);
       nf++;
     };
-    const blob = (x: number, z: number, s: number) => {
-      if (ns >= 800) return;
-      this.shadow.setMatrixAt(ns++, this.m4.compose(this.v.set(x + s * 0.2, this.h(x, z) + 0.15, z + s * 0.2), this.q.identity(), this.s.set(s, 1, s)));
-    };
-
     // ---- towns
     for (const m of this.towns) m.count = 0;
     w.towns.forEach((t, i) => {
       const hex = ownerColor(t.owner);
       this.owners[i].set((hex >> 16) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255, t.owner + 1);
       this.c.setHex(hex);
-      const cap = t.def.kind === 'capital', s = 0.75 + S * 0.42, y = this.h(t.x, t.z) - 0.2, turn = i * 1.3, R = cap ? 8.8 : 7.4;
+      const cap = t.def.kind === 'capital', s = 0.75 + S * 0.42, y = this.h(t.x, t.z) + 0.9 * (0.75 + S * 0.42), turn = i * 1.3, R = cap ? 8.8 : 7.4;
       const put = (mesh: number, u: number, v: number, yaw: number, sx: number, sy: number, col?: number) => {
         const m = this.towns[mesh], k = m.count++, co = Math.cos(turn), si = Math.sin(turn);
         m.setMatrixAt(k, this.m4.compose(this.v.set(t.x + (u * co + v * si) * s, y, t.z + (v * co - u * si) * s), this.q.setFromEuler(this.e.set(0, yaw + turn, 0)), this.s.set(s * sx, s * sy, s * sx)));
         if (col === undefined) this.c.setHex(hex); else this.c.setHex(col);
         (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, this.c.r, this.c.g, this.c.b);
       };
+      const bm = this.towns[BASE];
+      bm.setMatrixAt(bm.count, this.m4.compose(this.v.set(t.x, y - 0.9 * s, t.z), this.q.identity(), this.s.set(R * 1.2 * s, s, R * 1.2 * s)));
+      (bm.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(bm.count++, this.c.r, this.c.g, this.c.b);
       const ks = cap ? 1 : 0.5 + Math.min(0.2, t.pop / 40000);
       put(KEEP, 0, 0, 0, ks, ks);
       // a house on the map for every five or so in the town; the newest is still going up
@@ -464,7 +499,6 @@ export class MapView {
         // the stretch runs from this tower towards the next one
         put(WALL, Math.cos(a) * R, Math.sin(a) * R, Math.atan2(-(Math.sin(a1) - Math.sin(a)), Math.cos(a1) - Math.cos(a)), q, q * Math.min(1, t.wall * WALL_N - k));
       }
-      blob(t.x, t.z, (t.wall > 0 ? 8 : 4 + n * 0.1) * s);
       flag(t.x, y + 0.2 + 7 * ks * s, t.z, s * 0.75, t.owner, i);
     });
     for (const m of this.towns) { m.instanceMatrix.needsUpdate = true; (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).needsUpdate = true; }
@@ -527,14 +561,12 @@ export class MapView {
         const k = cnt[f.type];
         if (k >= MAX_FIG) return;
         cnt[f.type]++;
-        const step = v!.moving * Math.min(1, mv * 0.7 + 0.15), bob = Math.abs(Math.sin(T * 7 + f.ph)) * 0.22 * step * fs, y = this.h(f.x, f.z);
+        const step = v!.moving * Math.min(1, mv * 0.7 + 0.15), bob = Math.abs(Math.sin(T * 5 + f.ph * 0.35)) * 0.4 * step * fs, y = this.on(f.x, f.z); // lifted and set down again
         const m = this.figs[f.type];
-        m.setMatrixAt(k, this.m4.compose(this.v.set(f.x, y + bob, f.z), this.q.setFromEuler(this.e.set(0, f.yaw, Math.sin(T * 7 + f.ph) * 0.06 * step)), this.s.set(fs, fs, fs)));
+        m.setMatrixAt(k, this.m4.compose(this.v.set(f.x, y + bob, f.z), this.q.setFromEuler(this.e.set(-bob * 0.12, f.yaw, 0)), this.s.set(fs, fs, fs)));
         (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, this.c.r, this.c.g, this.c.b);
-        if (S < 2.2) blob(f.x, f.z, fs * 0.55);
       });
-      if (S >= 2.2) blob(v.x - v.fx * 4, v.z - v.fz * 4, S * 4);
-      flag(v.x + v.fx * S, this.h(v.x, v.z), v.z + v.fz * S, S * (a === sel ? 1.65 : 1.45), a.faction, a.id * 2.1);
+      flag(v.x + v.fx * S, this.on(v.x + v.fx * S, v.z + v.fz * S), v.z + v.fz * S, S * (a === sel ? 1.65 : 1.45), a.faction, a.id * 2.1);
     }
     // ---- troops waiting by their town
     for (const t of w.towns) {
@@ -546,26 +578,25 @@ export class MapView {
           if (k >= MAX_FIG) return;
           cnt[u.type]++;
           const x = t.x - 9.5 * ts - Math.floor(i / 2) * gap * 1.3, z = t.z + 3 * ts + ((i % 2) * 3.6 + q) * gap, m = this.figs[u.type];
-          m.setMatrixAt(k, this.m4.compose(this.v.set(x, this.h(x, z), z), this.q.setFromEuler(this.e.set(0, -0.5, 0)), this.s.set(fs, fs, fs)));
+          m.setMatrixAt(k, this.m4.compose(this.v.set(x, this.on(x, z), z), this.q.setFromEuler(this.e.set(0, -0.5, 0)), this.s.set(fs, fs, fs)));
           this.c.setHex(ownerColor(t.owner));
           (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, this.c.r, this.c.g, this.c.b);
-          if (S < 2.2) blob(x, z, fs * 0.55);
         }
       });
     }
     for (const [id, v] of this.vis) if (!v.seen) this.vis.delete(id);
     this.figs.forEach((m, ty) => { m.count = cnt[ty]; m.instanceMatrix.needsUpdate = true; (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).needsUpdate = true; });
     this.flags.count = nf; this.flags.instanceMatrix.needsUpdate = true; this.flagCol.needsUpdate = true; this.flagKind.needsUpdate = true;
-    this.shadow.count = ns; this.shadow.instanceMatrix.needsUpdate = true;
 
-    // ---- battle dust
+    // ---- cotton wool for the smoke of battle
     let np = 0;
-    for (const b of w.battles) for (let i = 0; i < 7 && np < 60; i++) {
-      const t = (T * 0.35 + i / 7) % 1, a = i * 2.4 + Math.floor(T * 0.35 + i / 7) * 1.9, r = S * (1.5 + t * 3), s = S * (0.8 + t * 2.4) * Math.sin(Math.PI * t);
-      this.puffs.setMatrixAt(np++, this.m4.compose(this.v.set(b.x + Math.cos(a) * r, this.h(b.x, b.z) + S * (0.6 + t * 3), b.z + Math.sin(a) * r), this.q.identity(), this.s.set(s, s * 0.8, s)));
+    for (const b of w.battles) for (let i = 0; i < 9 && np < 90; i++) {
+      const a = i * 2.4 + b.x, r = S * (0.6 + (i % 4) * 0.8), s = S * (0.75 + ((i * 0.37) % 1) * 0.7) * (1 + 0.08 * Math.sin(T * 1.3 + i * 1.9));
+      this.puffs.setMatrixAt(np++, this.m4.compose(this.v.set(b.x + Math.cos(a) * r, this.on(b.x, b.z) + S * (0.4 + (i % 3) * 0.95), b.z + Math.sin(a) * r), this.q.identity(), this.s.set(s, s * 0.8, s)));
     }
     this.puffs.count = np; this.puffs.instanceMatrix.needsUpdate = true;
 
+    this.flames.forEach((f, i) => f.scale.set(1, 1 + 0.12 * Math.sin(T * 9 + i * 2) + 0.08 * Math.sin(T * 23 + i), 1));
     this.drawPaths(sel, selTown);
     // ---- rings
     const rings: [THREE.Mesh, Army | Town | null, number][] = [[this.ring, sel ?? selTown, 0.95], [this.ring2, over === sel || over === selTown ? null : over, 0.5]];
@@ -611,7 +642,7 @@ export class MapView {
       const v = this.vis.get(a.id);
       if (!v || !a.path.length) continue;
       const mine = a.faction === BLUE, hostile = a.goal && ((a.goal.kind === 'town' && this.world.towns[a.goal.id].owner !== a.faction) || a.goal.kind === 'army');
-      this.c.setHex(mine ? (hostile ? 0x7a1f12 : 0x1d3f7a) : 0x8c1f16);
+      this.c.setHex(mine ? (hostile ? 0xe8842c : 0xbcd6ff) : 0xd83a2a);
       const al = a === sel ? 0.95 : mine ? 0.7 : 0.55, max = mine ? Infinity : 34 + S * 8;
       const wid = S * (a === sel ? 0.62 : 0.48), dash = S * 2.4;
       let px = v.x, pz = v.z, run = 0, nx = 0, nz = 0, ux = v.fx, uz = v.fz;
