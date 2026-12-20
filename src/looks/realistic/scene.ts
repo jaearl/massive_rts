@@ -19,7 +19,7 @@ import { waterMaterial } from './water';
 const MAX_BLD = 400;
 const OCC_N = 512;
 /** The dead kept on the field, the floats kept for each (see takeDeaths), and how many may be falling at once. */
-const DEAD_MAX = 7000, DEAD = 28, FALL_MAX = 600, PILED_MAX = 1500;
+const DEAD_MAX = 7000, DEAD = 31, FALL_MAX = 600, PILED_MAX = 1500;
 /** How long the dead lie there (s of battle), how long they take to sink away, and how many of the oldest go early when there are too many. */
 const LIE = 300, SINK = 14, EARLY = 900;
 /** Distance (m, camera to tile edge) inside which trees use the detailed model. */
@@ -156,6 +156,9 @@ export class RealisticScene extends Scene3D {
   readonly lights = { clear: CLEAR, grey: GREY };
   rainTarget = 0.55;
   rainNow = 0;
+
+  /** Heights of the buildings (m), by type: they are drawn rising from the ground, and as ruins when they are gone. Not set: the plain way. */
+  declare protected cut: number[] | undefined;
 
   constructor(game: Game, container: HTMLElement) {
     installAtmosphere(); // replaces three's fog chunks; only done when this look is picked
@@ -666,18 +669,18 @@ export class RealisticScene extends Scene3D {
     // ---- buildings
     const bc = new Array(BUILDING_TYPE_COUNT).fill(0);
     for (const b of w.buildings) {
-      if (!b.alive) continue;
+      if (!b.alive && !this.cut) continue;
       const m = this.bldMeshes[b.type];
       if (!m) continue; // town walls are drawn by the campaign's own scene
       const k = bc[b.type]++;
       if (k >= MAX_BLD) continue;
-      const p = 0.25 + 0.75 * b.progress;
-      const dmg = b.hp / b.maxHp;
+      const p = this.cut ? 1 : 0.25 + 0.75 * b.progress;
+      const dmg = this.cut ? 1 : b.hp / b.maxHp;
       writeYaw(m.instanceMatrix.array as Float32Array, k, b.x, this.heightAt(b.x, b.z) - (1 - dmg) * 1.2, b.z, Math.atan2(b.fx, b.fz), 1, p);
       const c = this.teamCol[b.team];
-      const shade = b.done ? 1 : 0.55;
+      const shade = b.done || this.cut ? 1 : 0.55;
       (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, c.r * shade, c.g * shade, c.b * shade);
-      (m.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, hash01(b.id + 7), 0, 0, 0);
+      (m.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, hash01(b.id + 7), this.cut && b.alive && b.progress < 1 ? 0.25 + this.cut[b.type] * b.progress : 0, !this.cut ? 0 : !b.alive ? 1 : b.done ? Math.max(0, 0.9 * (1 - b.hp / b.maxHp)) : 0, this.cut ? b.fire : 0);
     }
     this.bldMeshes.forEach((m, bt) => {
       m.count = Math.min(MAX_BLD, bc[bt]);
@@ -817,6 +820,7 @@ export class RealisticScene extends Scene3D {
       cd[o + 20] = this.sim.bats[d.bat]?.selected ? 1 : 0;
       cd[o + 21] = room-- > 0 ? 0 : 1;
       cd[o + 22] = rest.y - rest.along * el; cd[o + 23] = rest.x; cd[o + 24] = rest.z; cd[o + 25] = ang; cd[o + 26] = 0; cd[o + 27] = rest.bulk;
+      cd[o + 28] = d.h; cd[o + 29] = d.ox; cd[o + 30] = d.oz;
     }
     s.deaths.length = 0;
   }
@@ -842,13 +846,15 @@ export class RealisticScene extends Scene3D {
       const young = age < FALL_TIME && cd[o + 21] === 0;
       if (young) falling++;
       if (!pieces) continue;
-      const x = cd[o], z = cd[o + 1];
+      // off a wall: down he comes
+      const t = cd[o + 28] > 0 ? Math.max(0, 1 - (age / (0.45 * Math.sqrt(cd[o + 28]))) ** 2) : 0;
+      const x = cd[o] + cd[o + 29] * t, z = cd[o + 1] + cd[o + 30] * t;
       let seen = true;
       for (let p = 0; p < 4 && seen; p++) { const pn = pl[p].normal; seen = pn.x * x + pn.y * (cd[o + 17] + 0.7) + pn.z * z + pl[p].constant > -5; }
       if (!seen) continue;
       const base = Math.max(0, cd[o + 22] - s.piles.sunk(X, Z)), over = age > FALL_TIME ? s.piles.height(X, Z) - base : 0;
       if (over > 1) continue; // buried under the others
-      const y = cd[o + 17] + base * (young ? smooth(0.1, 1, age) : 1) - Math.max(0, want) * 0.4;
+      const y = cd[o + 17] + base * (young ? smooth(0.1, 1, age) : 1) - Math.max(0, want) * 0.4 + cd[o + 28] * t;
       const dd = (x - cp.x) ** 2 + (y - cp.y) ** 2 + (z - cp.z) ** 2;
       // far away nobody sees how a man falls: he just lies there
       const heaped = base > 0.12 && dd < mid2 * 1.6; // heaps cast shadows

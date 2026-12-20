@@ -382,18 +382,19 @@ export class App {
     this.fieldBox.style.visibility = 'visible';
     const c = centroid(b.sim.batList.filter((q) => q.team === Math.max(0, my))), e = b.town ?? centroid(b.sim.batList.filter((q) => q.team !== Math.max(0, my)));
     const v = b.spec.visit;
-    this.aim = v ? (b.town ? { x: o.x + v.x * 35, z: o.z + v.z * 35 } : c) : { x: c.x * 0.57 + e.x * 0.43, z: c.z * 0.57 + e.z * 0.43 };
+    this.aim = b.spec.siege ? { x: o.x + v!.x * 138, z: o.z + v!.z * 138 } : v ? (b.town ? { x: o.x + v.x * 35, z: o.z + v.z * 35 } : c) : { x: c.x * 0.57 + e.x * 0.43, z: c.z * 0.57 + e.z * 0.43 };
     f.x = o.x + (this.mx - s.x) * U; f.z = o.z + (this.mz - s.z) * U;
     this.pace = 1; f.pitch = PITCH;
     f.yaw = this.yaw; f.dist = mapDist(this.zoom) * U; f.goal = v && !b.town ? 190 : v ? 290 : 345; this.settle = 2.8;
     if (s.eye) { this.aim = { x: s.eye.x, z: s.eye.z }; f.goal = s.eye.dist; } // back to where we were looking
     this.march = null;
     s.hold = Math.min(s.hold, 1);
-    if (my === 0) {
+    if (my === 0 && !b.spec.siege) {
       b.captains[0].enabled = false;
       this.controls = battleControls({
         world: b.sim, view: this.scene, cam: f as unknown as RTSCamera, bottom: this.ui.bottom, econ: false, memory: s.visit ? undefined : s.memory,
         active: () => this.mode === 'battle' && !this.trans && !this.ui.modal,
+        hint: (t) => this.ui.hint(t),
       });
     }
     this.placeFieldCam();
@@ -415,6 +416,9 @@ export class App {
     if (!w.town && !a) { this.leave(); return; }
     const s = c.site(w.town ? w.town.battle : a!.battle);
     if (s) { this.ui.hint(`${s.title}!`); this.enter(s); return; }
+    const lies = w.town ?? (a!.siege >= 0 ? c.towns[a!.siege] : null);
+    if (!!lies?.siege !== !!w.battle.spec.siege) { this.enter(w.town ?? a!); return; } // a siege began, or is over
+    if (lies?.siege) { w.battle.develop(lies); w.battle.camp(lies.siege, c.besiegers(lies).reduce((n, q) => n + q.men, 0)); return; }
     if (!a) { w.battle.develop(w.town!); w.battle.encamp(c.camps(w.town!)); w.armies[0] = c.resting(w.town!).map((q) => q.id); return; }
     const v = w.battle.spec.visit!, gone = this.march && this.march.x * v.x + this.march.z * v.z > 205;
     // men on the run are a crowd; as the army rallies they fall back into ranks before our eyes

@@ -5,24 +5,35 @@ import * as THREE from 'three';
 import type { Game } from '../../core/game';
 import { Grass } from '../../looks/realistic/grass';
 import { makeLandData } from '../../looks/realistic/ground';
-import { shared } from '../../looks/realistic/menMaterial';
+import { menDepthMaterial, menMaterial, shared } from '../../looks/realistic/menMaterial';
 import { RealisticScene } from '../../looks/realistic/scene';
 import { waterMaterial } from '../../looks/realistic/water';
 import { BT } from '../../core/config';
+import { Gear, LADDERS, LADDER_GAP } from '../../core/siege';
 import { WALL_PARTS } from '../../core/walls';
-import { CHAPEL, COTTAGE, TOWNHOUSE, WALL_R, YARD } from './battle';
+import { CHAPEL, COTTAGE, FIRE, GARDEN, MARKETPLACE, PEN, RACK, RAMSHED, TENT, TIMBER, TOWERYARD, TOWNHOUSE, WALL_R, WELL, YARD, pileOf } from './battle';
+import { basketGeo, bridgeGeo, cartGeo, craneGeo, debrisGeo, fireGeo, gardenGeo, ladderGeo, loadGeo, penGeo, pileGeo, ramGeo, ramLogGeo, siegeTowerGeo, tentGeo, timberGeo, trestleGeo, wellGeo, woodpileGeo } from './siegeModels';
 import { churchGeo, frameGeo, marketGeo, scaffoldGeo, townhouseGeo, yardGeo } from './townModels';
 import { PIECE, cottageGeo, doorGeo, gateGeo, rubbleGeo, wallGeo } from './wallModels';
 
+const FLAME = new THREE.Color(1, 0.42, 0.1), SOOT = new THREE.Color(0.09, 0.08, 0.075), HAZE = new THREE.Color(0.62, 0.6, 0.57);
 /** Cloth of towns that belong to nobody: undyed wool. */
 const NEUTRAL_DEEP = new THREE.Color().setRGB(0.3, 0.235, 0.12), NEUTRAL_FLAG = new THREE.Color(0xc2a867);
+
+interface Puffs { update(dt: number): void; emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, s0: number, s1: number, a0: number, c: THREE.Color, drag?: number): void; }
+/** Heights of the houses (m) by kind, and of the main game's buildings by type. */
+const TALL = [5, 7.6, 4.6, 16.4], TALL_B = [17, 5, 8.5, 9, 8, 8, 9, 16];
+/** Meshes for what stands still in a town or a camp, after the houses, the yard, frames and scaffolding. */
+enum M { Frame = 5, Scaffold, Tent, Campfire, Timber, Crane, Debris, Pile, Garden, Well, Pen, Woodpile, Trestle, Ladder, Ram, RamLog, Tower }
+/** Meshes for what moves. */
+enum V { Ladder, Ram, RamLog, Tower, Bridge, Cart, Load, Basket }
 
 /** The parts of Effects that remember the last battle (private there; reset here instead of building a new one). */
 interface FxInner {
   sim: unknown; view: unknown; lastSim: number; stampAcc: number; decayAcc: number;
   vis: Map<number, unknown>; bldAlive: Set<unknown>;
   wear: { acc: Float32Array; decay(s: number): void; upload(): void };
-  dust: { update(dt: number): void }; sparks: { update(dt: number): void };
+  dust: Puffs; sparks: Puffs; cDust: THREE.Color; cSmoke: THREE.Color;
   teamCol: THREE.Color[]; teamSel: THREE.Color[];
 }
 
@@ -39,6 +50,11 @@ export class BattleScene extends RealisticScene {
   declare private houses: THREE.InstancedMesh[] | undefined;
   declare private housed: unknown;
   declare private stage: number;
+  /** Siege gear on the move, carts, loads on shoulders. */
+  declare private movers: THREE.InstancedMesh[] | undefined;
+  declare private gearAt: Map<number, { x: number; z: number; yaw: number }> | undefined;
+  declare private houseMat: THREE.Material | undefined;
+  declare private houseDepth: THREE.Material | undefined;
   /** How far the town reaches (trodden ground). */
   declare private reach: number;
   /** A road across the field (army visits) or out of the town gate. */
@@ -77,7 +93,7 @@ export class BattleScene extends RealisticScene {
   }
   private reachOf(sim: Game['sim'], town: { x: number; z: number } | null) {
     let r = 34;
-    if (town) for (const o of sim.obstacles) if (o.kind !== YARD) r = Math.max(r, Math.min(WALL_R + 1, Math.hypot(o.x - town.x, o.z - town.z) + 16));
+    if (town) for (const o of sim.obstacles) if (o.kind <= CHAPEL) r = Math.max(r, Math.min(WALL_R + 1, Math.hypot(o.x - town.x, o.z - town.z) + 16));
     return sim.ring && sim.ring.gaps < WALL_PARTS / 2 ? WALL_R + 1 : r;
   }
 
@@ -163,6 +179,8 @@ export class BattleScene extends RealisticScene {
 
   render(alpha: number, dt: number, cam: { x: number; z: number; dist: number; yaw: number }) {
     this.placeWalls();
+    this.placeMovers(alpha, dt);
+    if (dt > 0) this.smoke(dt, cam);
     super.render(alpha, dt, cam);
     if (this.trash.length && --this.trashIn <= 0) { for (const f of this.trash) f(); this.trash.length = 0; }
   }
@@ -171,34 +189,68 @@ export class BattleScene extends RealisticScene {
   private placeHouses() {
     const w = this.sim, H = this.houses!, ring = w.ring;
     let stage = w.obstacles.length * 7;
-    for (const o of w.obstacles) stage += o.built + o.kind * 3;
+    for (const o of w.obstacles) stage += o.built + o.kind * 3 + o.hp * 1.7 + Math.round(o.fire * 12) + (o.mend ?? -0.3) * 1.3 + o.x * 0.01;
     for (const b of w.buildings) if (b.alive) stage += b.progress * 5;
-    if (ring) for (const v of ring.raised) stage += v * 11;
+    if (ring) ring.raised.forEach((v, k) => { stage += v * 11 + ring.mend[k] * 3 + (ring.parts[k].alive ? 2 : 0); });
+    for (const q of w.crews) stage += q.x * 0.013 + q.z * 0.017;
     if (this.housed === w && this.stage === stage) return;
     const reach = this.reachOf(w, this.town);
     if (this.housed === w && reach > this.reach + 3) { this.reach = Math.min(reach, this.reach + 6); this.tread(this.data, this.town); }
     this.housed = w; this.stage = stage;
     const n = H.map(() => 0), m = new THREE.Matrix4(), sc = new THREE.Vector3();
-    const put = (i: number, x: number, z: number, yaw: number, sx: number, sy: number, sz: number, q: number) => {
+    const put = (i: number, x: number, z: number, yaw: number, sx: number, sy: number, sz: number, q: number, cut = 0, ruin = 0, fire = 0, col: THREE.Color | null = null, y = 0, tilt = 0) => {
       const k = n[i], g = H[i].geometry;
       if (k >= H[i].instanceMatrix.count) return;
       n[i]++;
-      H[i].setMatrixAt(k, m.makeRotationY(yaw).scale(sc.set(sx, sy, sz)).setPosition(x, this.heightAt(x, z), z));
-      (g.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, 1, 1, 1);
-      (g.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, q, 0, 0, 0);
+      m.makeRotationY(yaw);
+      if (tilt) m.multiply(this.tiltM.makeRotationX(tilt));
+      H[i].setMatrixAt(k, m.scale(sc.set(sx, sy, sz)).setPosition(x, this.heightAt(x, z) + y, z));
+      (g.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, col?.r ?? 1, col?.g ?? 1, col?.b ?? 1);
+      (g.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, q, cut, ruin, fire);
     };
-    const scaffold = (x: number, z: number, yaw: number, sx: number, sy: number, sz: number) => put(6, x, z, yaw, sx, sy, sz, 0.5);
+    const scaffold = (x: number, z: number, yaw: number, sx: number, sy: number, sz: number) => put(M.Scaffold, x, z, yaw, sx, sy, sz, 0.5);
+    const near = (o: { x: number; z: number; yaw: number }, u: number, v: number) => { const c = Math.cos(o.yaw), q = Math.sin(o.yaw); return [o.x + u * c + v * q, o.z - u * q + v * c] as const; };
     w.obstacles.forEach((o, k) => {
-      const q = (k * 0.618) % 1, up = 0.05 + 0.95 * o.built, home = o.kind <= TOWNHOUSE, a = home ? 0.92 + q * 0.16 : 1, b = home ? 0.9 + ((k * 0.37) % 1) * 0.25 : 1;
+      const q = (k * 0.618) % 1, home = o.kind <= TOWNHOUSE, a = home ? 0.92 + q * 0.16 : 1, b = home ? 0.9 + ((k * 0.37) % 1) * 0.25 : 1;
       if (o.built <= 0) return;
-      put(o.kind, o.x, o.z, o.yaw, a, b * up, 1, q);
-      if (o.built >= 1) return;
-      if (o.kind === COTTAGE) { put(5, o.x, o.z, o.yaw, a, b * Math.min(1, o.built * 4), 1, q); if (o.built > 0.25) scaffold(o.x, o.z, o.yaw, 5, 3.4, 4.1); } else if (o.kind === TOWNHOUSE) scaffold(o.x, o.z, o.yaw, 5.8, 5.6, 5);
-      else if (o.kind === CHAPEL) { const c = Math.cos(o.yaw), s = Math.sin(o.yaw); scaffold(o.x + 0.9 * c, o.z - 0.9 * s, o.yaw, 9.6, 5.5, 6.6); scaffold(o.x - 4.2 * c, o.z + 4.2 * s, o.yaw, 4.2, 11, 4.2); }
+      if (o.kind === YARD) { put(YARD, o.x, o.z, o.yaw, 1, 1, 1, q); return; }
+      if (o.kind >= TENT) { this.campThing(o, q, put, near); return; }
+      const flat = o.hp <= 0, hurt = flat ? 0 : 1 - o.hp, tall = TALL[o.kind];
+      let up = o.built;
+      if (flat) {
+        // a burnt-out shell, until the crew has cleared it and builds anew inside
+        const v = o.mend ?? 0;
+        if (v < 0.35) { put(o.kind, o.x, o.z, o.yaw, a, b, 1, q, 0, 1, o.fire); put(M.Debris, o.x, o.z, o.yaw, o.kind === CHAPEL ? 2 : 1, 1, o.kind === CHAPEL ? 1.5 : 1, q); }
+        if (v <= 0.12) return;
+        up = (v - 0.12) / 0.88;
+      }
+      if (up >= 1) {
+        put(o.kind, o.x, o.z, o.yaw, a, b, 1, q, 0, hurt > 0.03 ? Math.min(0.95, hurt) : 0, o.fire);
+        if (o.mend !== undefined) { if (o.kind === MARKETPLACE) return; scaffold(o.x, o.z, o.yaw, o.kind === CHAPEL ? 10 : 5.2, 4.2, o.kind === CHAPEL ? 6.6 : 4.3); return; }
+        // firewood and barrels against the back wall
+        if (o.kind === COTTAGE && hurt < 0.3 && k % 3 === 0) { const [x, z] = near(o, -0.3, -2.15); put(M.Woodpile, x, z, o.yaw + Math.PI, 1, 1, 1, q); }
+        return;
+      }
+      // foundation, then timbers, then walls and roof closing from below
+      if (o.kind === COTTAGE) {
+        if (up > 0.1 && up < 0.93) put(M.Frame, o.x, o.z, o.yaw, a, b, 1, q, 0.3 + 4.2 * Math.min(1, (up - 0.1) / 0.3));
+        put(o.kind, o.x, o.z, o.yaw, a, b, 1, q, up < 0.35 ? 0.34 : 0.34 + (tall - 0.34) * ((up - 0.35) / 0.65));
+        if (up > 0.25) scaffold(o.x, o.z, o.yaw, 5, 3.4, 4.1);
+        return;
+      }
+      put(o.kind, o.x, o.z, o.yaw, a, b, 1, q, 0.15 + tall * up);
+      if (o.kind === TOWNHOUSE) scaffold(o.x, o.z, o.yaw, 5.8, 5.6, 5);
+      else if (o.kind === CHAPEL) { const c = Math.cos(o.yaw), s = Math.sin(o.yaw); scaffold(o.x + 0.9 * c, o.z - 0.9 * s, o.yaw, 9.6, 5.5, 6.6); if (up > 0.3) scaffold(o.x - 4.2 * c, o.z + 4.2 * s, o.yaw, 4.2, 11, 4.2); }
     });
     for (const b of w.buildings) if (b.alive && b.type < BT.Wall && b.progress < 1) { const r = b.radius * (b.type === BT.Tower ? 2.5 : 2); if (b.type !== BT.Farm) scaffold(b.x, b.z, Math.atan2(b.fx, b.fz), r, b.type === BT.Tower ? 9 : 5.2, r); }
+    // wherever crews work: materials, and a hoist for the tall things
+    w.crews.forEach((q, i) => {
+      const p = pileOf(q), a = (q.x * 1.7 + q.z) % 6.28;
+      put(M.Pile, p.x, p.z, a, 1, 1, 1, (i * 0.37) % 1);
+      if (q.h) { const c = a + 2.2, d = q.r + 1.5, x = q.x + Math.sin(c) * d, z = q.z + Math.cos(c) * d; put(M.Crane, x, z, c + Math.PI, 1, Math.max(0.85, q.h / 8), 1, 0.4); }
+    });
     if (ring) ring.parts.forEach((p, k) => {
-      const v = ring.raised[k];
+      const v = ring.mend[k] >= 0 ? ring.mend[k] : ring.raised[k];
       if (!(v > 0 && v < 1)) return;
       const yaw = Math.atan2(p.x - ring.x, p.z - ring.z), c = Math.cos(yaw), s = Math.sin(yaw);
       for (const l of [-0.25, 0.25]) scaffold(p.x + c * l * PIECE, p.z - s * l * PIECE, yaw, PIECE / 2 - 0.4, 6.6, 4.4);
@@ -209,30 +261,135 @@ export class BattleScene extends RealisticScene {
     });
   }
 
+  private tiltM = new THREE.Matrix4();
+  /** Things in the siege camp, and yards between the houses. */
+  private campThing(o: Game['sim']['obstacles'][number], q: number, put: (i: number, x: number, z: number, yaw: number, sx: number, sy: number, sz: number, q: number, cut?: number, ruin?: number, fire?: number, col?: THREE.Color | null, y?: number, tilt?: number) => void, near: (o: { x: number; z: number; yaw: number }, u: number, v: number) => readonly [number, number]) {
+    const col = this.teamCol[o.team ?? 1 - this.sim.townTeam] ?? null, ruin = o.hp <= 0 ? 1 : o.hp < 0.97 ? 1 - o.hp : 0;
+    if (o.kind === TENT) put(M.Tent, o.x, o.z, o.yaw, 1, 1, 1, q, 0, ruin, o.fire, col);
+    else if (o.kind === FIRE) put(M.Campfire, o.x, o.z, o.yaw, 1, 1, 1, q);
+    else if (o.kind === TIMBER) put(M.Timber, o.x, o.z, o.yaw, 1, 1, 1, q);
+    else if (o.kind === GARDEN || o.kind === WELL || o.kind === PEN) put(o.kind === GARDEN ? M.Garden : o.kind === WELL ? M.Well : M.Pen, o.x, o.z, o.yaw, 1, 1, 1, q, 0, ruin, o.fire);
+    else if (o.kind === RACK) {
+      // one ladder after another, laid across the trestles
+      put(M.Trestle, o.x, o.z, o.yaw, 1, 1, 1, q);
+      for (let k = 0; k < LADDERS; k++) {
+        const v = o.built * LADDERS - k;
+        if (v <= 0) break;
+        const [x, z] = near(o, -1.9 + k * 0.76, -3.75);
+        put(M.Ladder, x, z, o.yaw, 1, 1, 1, q, v < 1 ? 7.5 * v + 0.1 : 0, 0, 0, null, 1, Math.PI / 2);
+      }
+    } else if (o.kind === RAMSHED) {
+      put(M.Ram, o.x, o.z, o.yaw, 1, 1, 1, q, o.built < 1 ? 0.3 + 3.6 * o.built : 0);
+      if (o.built > 0.7) put(M.RamLog, o.x, o.z, o.yaw, 1, 1, 1, q);
+    } else if (o.kind === TOWERYARD) put(M.Tower, o.x, o.z, o.yaw, 1, 1, 1, q, o.built < 1 ? 0.5 + 13 * o.built : 0, 0, 0, col);
+  }
+
+  /** Ladders, rams and towers in their bearers' hands or against the wall; carts; loads on shoulders. */
+  private placeMovers(alpha: number, dt: number) {
+    const w = this.sim, ring = w.ring, mv = this.movers!, n = mv.map(() => 0), m = new THREE.Matrix4(), t = this.tiltM, at = this.gearAt!, T = this.view.time;
+    const put = (i: number, x: number, y: number, z: number, yaw: number, tilt = 0, col: THREE.Color | null = null) => {
+      const k = n[i], g = mv[i].geometry;
+      if (k >= mv[i].instanceMatrix.count) return;
+      n[i]++;
+      m.makeRotationY(yaw);
+      if (tilt) m.multiply(t.makeRotationX(tilt));
+      mv[i].setMatrixAt(k, m.setPosition(x, y, z));
+      (g.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, col?.r ?? 1, col?.g ?? 1, col?.b ?? 1);
+      (g.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, (k * 0.37) % 1, 0, 0, 0);
+    };
+    const ease = 1 - Math.exp(-dt * 5);
+    for (const b of w.batList) {
+      if (!b.gear || !b.count) continue;
+      const yaw = Math.atan2(b.dx, b.dz);
+      let p = at.get(b.id);
+      if (!p || Math.hypot(p.x - b.ax, p.z - b.az) > 40) at.set(b.id, p = { x: b.ax, z: b.az, yaw });
+      p.x += (b.ax - p.x) * ease; p.z += (b.az - p.z) * ease;
+      p.yaw += Math.atan2(Math.sin(yaw - p.yaw), Math.cos(yaw - p.yaw)) * ease;
+      const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw), y = (x: number, z: number) => this.heightAt(x, z);
+      if (b.gear === Gear.Ladders) for (let k = 0; k < LADDERS; k++) {
+        const l = ((k + 0.5) / LADDERS - 0.5) * b.frontage * 0.9, x = p.x - fz * l - fx * 6.6, z = p.z + fx * l - fz * 6.6;
+        put(V.Ladder, x, y(x, z) + 1.55, z, p.yaw, Math.PI / 2);
+      } else if (b.gear === Gear.Ram) {
+        const hit = b.engageBld >= 0 ? Math.max(0, Math.sin(T * 2.6)) * 1.5 - 0.7 : 0, x = p.x - fx * 1.2, z = p.z - fz * 1.2;
+        put(V.Ram, x, y(x, z), z, p.yaw); put(V.RamLog, x + fx * hit, y(x, z), z + fz * hit, p.yaw);
+      } else { const x = p.x + fx * 4.2, z = p.z + fz * 4.2; put(V.Tower, x, y(x, z), z, p.yaw, 0, this.teamCol[b.team]); put(V.Bridge, x + fx * 2, y(x, z) + 7.6, z + fz * 2, p.yaw, -1.45); }
+    }
+    if (ring) for (const d of ring.docks) {
+      const o = ring.point(d.a, ring.r), c = ring.point(d.a, 0), yaw = Math.atan2(c.x - o.x, c.z - o.z), up = d.up * d.up * (3 - 2 * d.up);
+      if (d.kind === Gear.Ladders) for (let k = 0; k < LADDERS; k++) { const f = ring.point(d.a, ring.r + 3.2, (k - (LADDERS - 1) / 2) * LADDER_GAP), u = Math.min(1, up * (0.75 + ((k * 0.37) % 1) * 0.5)); put(V.Ladder, f.x, this.heightAt(f.x, f.z), f.z, yaw, -1.45 + 1.69 * u); }
+      else { const f = ring.point(d.a, ring.r + 5.4 - 1.1 * up), h = ring.point(d.a, ring.r + 3.4 - 1.1 * up), y = this.heightAt(f.x, f.z); put(V.Tower, f.x, y, f.z, yaw, 0, this.teamCol[d.team]); put(V.Bridge, h.x, y + 7.6, h.z, yaw, -1.45 + 1.95 * up); }
+    }
+    for (const b of w.builders) {
+      if (!b.load || !b.alive) continue;
+      const x = b.px + (b.x - b.px) * alpha, z = b.pz + (b.z - b.pz) * alpha;
+      put(b.load === 2 ? V.Cart : b.load === 1 ? V.Load : V.Basket, x, this.heightAt(x, z), z, Math.atan2(b.dx, b.dz));
+    }
+    mv.forEach((q, i) => {
+      q.count = n[i];
+      if (n[i]) q.instanceMatrix.needsUpdate = (q.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).needsUpdate = (q.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute).needsUpdate = true;
+    });
+  }
+
+  /** Smoke from chimneys, campfires and burning roofs; dust where something comes down or is being built. */
+  private smoke(dt: number, cam: { x: number; z: number; dist: number }) {
+    const w = this.sim, fx = this.fx as unknown as FxInner, R = Math.random, far = 130 + cam.dist;
+    for (const f of w.falls) for (let i = 0; i < f.r * 6; i++) {
+      const a = R() * 6.28, d = R() * f.r, x = f.x + Math.sin(a) * d, z = f.z + Math.cos(a) * d;
+      fx.dust.emit(x, this.heightAt(x, z) + R() * 4, z, Math.sin(a) * 4, 0.6 + R() * 2, Math.cos(a) * 4, 3 + R() * 4, 2.5, 9, 0.5, i % 3 ? fx.cDust : fx.cSmoke, 0.9);
+    }
+    w.falls.length = 0;
+    const burn = (x: number, z: number, fire: number, h: number) => {
+      for (let n = fire * dt * 16; n > R(); n--) { const a = x + (R() - 0.5) * 3.6, b = z + (R() - 0.5) * 3; fx.sparks.emit(a, this.heightAt(a, b) + h * (0.3 + R() * 0.7), b, 0.4, 4 + R() * 3, 0.2, 0.5 + R() * 0.4, 1.1, 0.3, 1.1, FLAME, 0.6); }
+      if (R() < fire * dt * 5) fx.dust.emit(x + R() - 0.5, this.heightAt(x, z) + h, z + R() - 0.5, 0.9 + R() * 0.5, 2.6 + R() * 1.4, 0.4, 7 + R() * 4, 1.6, 10, 0.62, SOOT, 0.12);
+    };
+    for (const b of w.buildings) if (b.fire > 0.05) burn(b.x, b.z, b.fire, 4);
+    w.obstacles.forEach((o, k) => {
+      if (o.fire > 0.05) { burn(o.x, o.z, o.fire, o.hp > 0 ? 3.4 : 1); return; }
+      if (Math.abs(o.x - cam.x) + Math.abs(o.z - cam.z) > far) return;
+      if (o.kind === FIRE) { burn(o.x, o.z, 0.16, 0.9); return; }
+      if (o.kind > TOWNHOUSE || o.built < 1 || o.hp < 0.8 || k % 3 || R() > dt * 0.9) return;
+      const c = Math.cos(o.yaw), s = Math.sin(o.yaw), u = o.kind ? 1.5 : 1.2, v = o.kind ? -0.8 : -0.6, x = o.x + u * c + v * s, z = o.z - u * s + v * c;
+      fx.dust.emit(x, this.heightAt(x, z) + (o.kind ? 7.9 : 5), z, 0.5, 0.8 + R() * 0.4, 0.2, 5 + R() * 3, 0.5, 3.2, 0.3, HAZE, 0.1);
+    });
+    for (const q of w.crews) if (w.builders.length && R() < dt * 0.5) { const x = q.x + (R() - 0.5) * q.r, z = q.z + (R() - 0.5) * q.r; fx.dust.emit(x, this.heightAt(x, z) + 1, z, 0.2, 0.3, 0, 2, 0.6, 2.4, 0.25, fx.cDust, 0.5); }
+  }
+
   private placeWalls() {
     if (!this.walls) {
       this.walls = [wallGeo(), gateGeo(), doorGeo(false), doorGeo(true), rubbleGeo()].map((g) => this.mk(g, WALL_PARTS));
-      const most = [340, 200, 4, 2, 1, 12, 60];
-      this.houses = [cottageGeo(), townhouseGeo(), marketGeo(), churchGeo(), yardGeo(), frameGeo(), scaffoldGeo()].map((g, i) => this.mk(g, most[i]));
-      this.dyn.add(...this.walls, ...this.houses);
+      const most = [340, 200, 4, 2, 1, 40, 90, 44, 20, 8, 24, 60, 60, 60, 20, 50, 120, 16, 120, 12, 12, 12];
+      this.cut = TALL_B;
+      this.houseMat = menMaterial(false, true); this.houseDepth = menDepthMaterial(false, true);
+      this.houses = [cottageGeo(), townhouseGeo(), marketGeo(), churchGeo(), yardGeo(), frameGeo(), scaffoldGeo(), tentGeo(), fireGeo(), timberGeo(), craneGeo(), debrisGeo(), pileGeo(), gardenGeo(), wellGeo(), penGeo(), woodpileGeo(), trestleGeo(), ladderGeo(), ramGeo(), ramLogGeo(), siegeTowerGeo()].map((g, i) => this.mk(g, most[i]));
+      this.movers = [ladderGeo(), ramGeo(), ramLogGeo(), siegeTowerGeo(), bridgeGeo(), cartGeo(), loadGeo(), basketGeo()].map((g, i) => this.mk(g, [140, 8, 8, 12, 12, 20, 80, 60][i]));
+      this.gearAt = new Map();
+      for (const q of [...this.walls, ...this.houses, ...this.bldMeshes]) { q.material = this.houseMat; q.customDepthMaterial = this.houseDepth as THREE.MeshDepthMaterial; }
+      this.dyn.add(...this.walls, ...this.houses, ...this.movers);
     }
     this.placeHouses();
-    const ring = this.sim.ring, n = [0, 0, 0, 0, 0], m4 = new THREE.Matrix4(), size = new THREE.Vector3();
-    const put = (m: number, x: number, z: number, yaw: number, up = 1) => {
+    const ring = this.sim.ring, n = [0, 0, 0, 0, 0], m4 = new THREE.Matrix4();
+    const put = (m: number, x: number, z: number, yaw: number, cut = 0, ruin = 0) => {
       const me = this.walls![m], k = n[m]++, col = this.teamCol[ring!.team], g = me.geometry;
-      me.setMatrixAt(k, m4.makeRotationY(yaw).scale(size.set(1, up, 1)).setPosition(x, this.heightAt(x, z), z));
+      me.setMatrixAt(k, m4.makeRotationY(yaw).setPosition(x, this.heightAt(x, z), z));
       (g.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, col.r, col.g, col.b);
-      (g.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, (k * 0.37) % 1, 0, 0, 0);
+      (g.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, (k * 0.37) % 1, cut, ruin, 0);
     };
     if (ring) ring.parts.forEach((p, i) => {
       const yaw = Math.atan2(p.x - ring.x, p.z - ring.z);
       const up = ring.raised[i];
-      if (up < 1) { if (up > 0) put(p.type === BT.Wall ? 0 : 1, p.x, p.z, yaw, 0.04 + 0.96 * up); return; }
-      if (!p.alive) { put(4, p.x, p.z, yaw); return; }
-      if (p.type === BT.Wall) { put(0, p.x, p.z, yaw); return; }
-      put(1, p.x, p.z, yaw);
+      if (up < 1) { if (up > 0) put(p.type === BT.Wall ? 0 : 1, p.x, p.z, yaw, 0.2 + (p.type === BT.Wall ? 9.4 : 14.6) * up); return; }
+      if (!p.alive) {
+        // the crew builds up through the rubble
+        const v = ring.mend[i];
+        if (v < 0.6) put(4, p.x, p.z, yaw);
+        if (v > 0) put(p.type === BT.Wall ? 0 : 1, p.x, p.z, yaw, 0.2 + (p.type === BT.Wall ? 9.4 : 14.6) * v);
+        return;
+      }
+      const q = p as unknown as { hp: number; maxHp: number }, hurt = Math.max(0, 1 - q.hp / q.maxHp) * 0.55;
+      if (p.type === BT.Wall) { put(0, p.x, p.z, yaw, 0, hurt); return; }
+      put(1, p.x, p.z, yaw, 0, hurt);
       // the doors swing open for the town's own men
-      const own = ring.open || this.sim.batList.some((b) => b.team === ring.team && b.wide > 0 && Math.hypot(b.ax - p.x, b.az - p.z) < 40);
+      const own = ring.open || ring.forced[i] || this.sim.batList.some((b) => b.team === ring.team && b.wide > 0 && Math.hypot(b.ax - p.x, b.az - p.z) < 40);
       put(own ? 3 : 2, p.x, p.z, yaw);
     });
     this.walls.forEach((m, i) => {

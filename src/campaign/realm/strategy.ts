@@ -1,6 +1,7 @@
 // Strategic computer player: takes neutral towns, guards its own, gathers strength and goes for the capital.
 import { UNIT_STATS } from '../../core/config';
 import { Army, Campaign, MAX_BATS, Town } from './campaign';
+import { Gear } from '../../core/siege';
 import { CAPITAL, P2 } from './map';
 
 const dist = (a: P2, b: P2) => Math.hypot(a.x - b.x, a.z - b.z);
@@ -29,9 +30,33 @@ export class Strategist {
     return p;
   }
 
+  /** Our sieges: build something worth having, then go over the top, or give it up when help for the town is too strong. */
+  private lines() {
+    const c = this.c, f = this.f;
+    for (const t of c.towns) {
+      const s = t.siege;
+      if (!s || s.by !== f) continue;
+      const l = c.besiegers(t).filter((a) => a.state === 'siege');
+      if (!l.length) continue;
+      const p = l.reduce((q, a) => q + a.power, 0), days = c.day - s.since, def = this.defence(t);
+      const help = c.armies.filter((e) => e.faction !== f && e.state === 'march' && dist(e, t) < 90).reduce((q, e) => q + e.power, 0);
+      const home = c.towns[CAPITAL[f]], alarm = c.armies.some((e) => e.faction !== f && e.faction === 1 - f && e.state !== 'flee' && dist(e, home) < 110) && dist(t, home) < 260;
+      if (help > p * 1.3 || (alarm && p > 2000 && days < 1) || (days > 14 && p < def * 0.8)) {
+        const to = c.townsOf(f).filter((q) => q.battle < 0 && !q.siege).sort((q, r) => dist(q, t) - dist(r, t))[0];
+        for (const a of l) if (to) c.order(a, to.x, to.z, 'town', to.id); else c.halt(a);
+        continue;
+      }
+      // a gate for every ram, and a tower where the walls are thick with men
+      if (!s.planned(Gear.Ram)) c.craft(t, Gear.Ram);
+      if (!s.planned(Gear.Tower) && t.pop > 2500 && p > 5000) c.craft(t, Gear.Tower);
+      if ((!s.queue.length && p > def * 0.85) || (days > 5 && p > def * 0.8) || (help > p * 0.5 && s.gear[Gear.Ladders] >= 2 && p > def * 0.9)) c.assault(t);
+    }
+  }
+
   private command() {
     const c = this.c, f = this.f;
-    const free = c.armiesOf(f).filter((a) => a.joins < 0 && !c.blocker(a));
+    this.lines();
+    const free = c.armiesOf(f).filter((a) => a.joins < 0 && a.state !== 'siege' && !c.blocker(a));
     if (!free.length) return;
     const busy = new Set<Army>();
     const foes = c.armies.filter((a) => a.faction !== f && a.state !== 'flee');
@@ -89,7 +114,7 @@ export class Strategist {
       if (busy.has(a) || !a.alive) continue;
       let best: Town | null = null, bs = -Infinity, bt: Army[] = [];
       for (const t of c.towns) {
-        if (t.owner === f || t.battle >= 0) continue;
+        if (t.owner === f || t.battle >= 0 || (t.siege && t.siege.by === f && this.c.besiegers(t).reduce((q, b) => q + b.power, 0) > this.defence(t) * 1.5)) continue;
         const d = dist(a, t), def = this.defence(t);
         const pals = ready.filter((b) => b !== a && b.alive && !busy.has(b) && dist(b, t) < d + 140);
         const team = [a];

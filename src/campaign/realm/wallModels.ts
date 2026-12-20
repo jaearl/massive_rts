@@ -14,16 +14,16 @@ const stone = (c: number, pos: V3, rot?: V3): PartOpts => ({ c, m: L.Ashlar, uv:
 function merlons(b: PartBuilder, x0: number, x1: number, y: number, z: number, step = 1.5) {
   for (let x = x0 + step / 2; x < x1; x += step) b.box(step * 0.58, 0.95, 0.5, stone(STONE, [x, y + 0.47, z]));
 }
-/** Curtain wall from x0 to x1: battered foot, wall walk with a parapet outside and a rail inside. */
-function curtain(b: PartBuilder, x0: number, x1: number, h: number) {
+/** Curtain wall from x0 to x1: battered foot, wall walk with a parapet outside and a rail inside (left open where the stairs come up, around `gap`). */
+function curtain(b: PartBuilder, x0: number, x1: number, h: number, gap = Infinity) {
   const w = x1 - x0, x = (x0 + x1) / 2;
   b.box(w, h, 2.1, stone(STONE, [x, h / 2, 0]));
   b.box(w, 1.3, 2.9, stone(DARK, [x, 0.5, 0]));
   b.box(w, 0.28, 2.6, stone(DARK, [x, h, 0]));
   b.box(w, 0.55, 0.45, stone(STONE, [x, h + 0.35, 1.0]));
   merlons(b, x0, x1, h + 0.6, 1.0);
-  b.box(w, 0.1, 0.1, { c: OAK, m: L.Wood, pos: [x, h + 1.05, -1.2] });
-  for (let k = x0 + 1; k < x1; k += 2.4) b.box(0.12, 1, 0.12, { c: OAK, m: L.Wood, pos: [k, h + 0.6, -1.2] });
+  for (const [p, q] of gap < x1 ? [[x0, gap - 1], [gap + 1, x1]] : [[x0, x1]]) b.box(q - p, 0.1, 0.1, { c: OAK, m: L.Wood, pos: [(p + q) / 2, h + 1.05, -1.2] });
+  for (let k = x0 + 1; k < x1; k += 2.4) if (Math.abs(k - gap) > 0.9) b.box(0.12, 1, 0.12, { c: OAK, m: L.Wood, pos: [k, h + 0.6, -1.2] });
 }
 function turret(b: PartBuilder, x: number, z: number, r: number, h: number, roof: number) {
   b.cyl(r, r * 1.14, h, 14, stone(STONE, [x, h / 2, z]));
@@ -35,7 +35,13 @@ function turret(b: PartBuilder, x: number, z: number, r: number, h: number, roof
 
 export function wallGeo() {
   const b = new PartBuilder(Rig.Static), H = PIECE / 2;
-  curtain(b, -H - 0.1, H + 0.1, 6);
+  curtain(b, -H - 0.1, H + 0.1, 6, 3);
+  // stairs up the inside
+  const n = 18;
+  for (let k = 0; k < n; k++) { const y = ((k + 1) / n) * 6.1; b.box(7.4 / n + 0.03, y, 1.5, stone(k % 2 ? STONE : DARK, [-4.4 + ((k + 0.5) / n) * 7.4, y / 2, -2.2])); }
+  b.box(1.6, 6.1, 1.5, stone(STONE, [3.7, 3.05, -2.2]));
+  for (const x of [-7.5, 7]) { b.box(1.1, 0.9, 0.9, { c: OAK, m: L.Planks, uv: 1, pos: [x, 0.45, -2] }); b.cyl(0.35, 0.33, 0.9, 9, { c: OAK, m: L.Planks, uv: 0.8, pos: [x + 1.1, 0.45, -1.9] }); }
+  for (let k = 0; k < 5; k++) b.box(0.35, 0.3, 0.35, stone(DARK, [-5 + k * 0.4 + (k > 2 ? 5 : 0), 6.28, 0.5])); // stones to throw
   // a solid half-round turret where this piece meets the next
   turret(b, -H, 0.2, 1.9, 7.6, 0);
   b.box(1.1, 2.2, 0.05, { c: 0xffffff, m: L.Cloth, team: 1, uv: 0.6, pos: [0, 3.9, 1.1] });

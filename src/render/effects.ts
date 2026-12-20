@@ -452,7 +452,7 @@ export class Effects {
     for (const b of w.batList) {
       if (!b.count || n >= MAX_BANNERS) continue;
       const v = this.vis.get(b.id)!;
-      const gy = this.heightAt(v.x, v.z);
+      const gy = this.heightAt(v.x, v.z) + (b.aloft ? 6 : 0);
       if (k > 0.01) {
         // token: a wooden block the size of the formation, in team colour
         this.q.setFromAxisAngle(this.up, v.ang);
@@ -497,7 +497,7 @@ export class Effects {
       if (!v) continue;
       const fx = Math.sin(v.ang), fz = Math.cos(v.ang), rx = -fz, rz = fx;
       const half = b.depth / 2, hw = b.frontage / 2;
-      if (b.moving) {
+      if (b.moving && !b.aloft) {
         // dust rises from the whole column, heaviest at the rear; horses kick up far more
         const cav = b.type === 3;
         const rate = (b.frontage / 5 + Math.sqrt(b.count) * 0.25) * (cav ? 3 : 1);
@@ -514,7 +514,8 @@ export class Effects {
       if (b.melee >= 0) {
         // the clash line: churned dust and the odd spark along the front rank
         const fx0 = v.x + fx * half, fz0 = v.z + fz * half;
-        let m = (2 + hw * 0.25) * dt;
+        const up = b.aloft ? 6 : 0;
+        let m = up ? 0 : (2 + hw * 0.25) * dt;
         while (m > 0) {
           if (m < 1 && R() > m) break;
           m--;
@@ -526,7 +527,7 @@ export class Effects {
           if (m < 1 && R() > m) break;
           m--;
           const side = (R() - 0.5) * 2 * hw, x = fx0 + rx * side, z = fz0 + rz * side;
-          this.sparks.emit(x, this.heightAt(x, z) + 1.2 + R() * 0.6, z, (R() - 0.5) * 5, 2 + R() * 3, (R() - 0.5) * 5, 0.25 + R() * 0.2, 0.35, 0.15, 1.6, this.cSpark, 1.5);
+          this.sparks.emit(x, this.heightAt(x, z) + up + 1.2 + R() * 0.6, z, (R() - 0.5) * 5, 2 + R() * 3, (R() - 0.5) * 5, 0.25 + R() * 0.2, 0.35, 0.15, 1.6, this.cSpark, 1.5);
         }
       }
     }
@@ -567,7 +568,7 @@ export class Effects {
       if (!b.count) continue;
       const v = this.vis.get(b.id);
       if (!v) continue;
-      if (b.moving) {
+      if (b.moving && !b.aloft) {
         // repeated marching wears a road; a big battalion wears more than a small one
         const r = Math.max(2.5, Math.min(14, Math.min(b.frontage, b.depth) * 0.5));
         wear.stamp(0, v.x, v.z, r, 0.015 * f * Math.min(2, Math.max(0.5, b.count / 80)));

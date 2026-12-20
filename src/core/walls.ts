@@ -1,11 +1,12 @@
 // A ring of town walls on a battlefield: segments and gates (each a Building), who may pass where, and the way through.
 import { BT } from './config';
+import type { Dock } from './siege';
 
 export interface RingPart { id: number; alive: boolean; type: number; x: number; z: number; }
 
 export const WALL_PARTS = 28;
 const STEP = (Math.PI * 2) / WALL_PARTS;
-const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+export const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 export class WallRing {
   /** Wall pieces in order; piece 0 is the main gate, facing (fx, fz). Every quarter has a gate. */
@@ -18,6 +19,19 @@ export class WallRing {
   gaps = 0;
   /** How far each piece has been built, 0 to 1. */
   raised: number[] = [];
+  /** Pieces that came down and are being built up again: how far (-1: not). */
+  mend: number[] = new Array(WALL_PARTS).fill(-1);
+  /** Gates opened by enemies who got in, and how long somebody has been at the bars. */
+  forced: boolean[] = new Array(WALL_PARTS).fill(false);
+  work: number[] = new Array(WALL_PARTS).fill(0);
+  /** Ladders and siege towers standing against the wall. */
+  docks: Dock[] = [];
+  /** Ways in without climbing: breaches, gaps and gates thrown open. */
+  get ways() { return this.breaches + (this.forced.some((f, k) => f && this.parts[k].alive) ? 1 : 0); }
+  /** Distance from the middle to the (straight) piece of wall in this direction. */
+  poly(a: number) { return this.r / Math.cos(a - Math.round(a / STEP) * STEP); }
+  /** How high men stand on the wall walk there: up and over the gatehouses. */
+  heightAt(a: number) { const k = this.index(a), off = Math.abs(wrapAngle(a - this.angleOf(k))) * this.r; return this.parts[k]?.alive === false ? 0.8 : WallRing.isGate(k) && off < 4.2 ? 8.85 : 6.15; }
   constructor(public team: number, readonly x: number, readonly z: number, readonly r: number, readonly fx: number, readonly fz: number) {}
 
   static isGate(k: number) { return k % (WALL_PARTS / 4) === 0; }
@@ -39,7 +53,7 @@ export class WallRing {
     return Math.sqrt(d2) * Math.cos(a - this.angleOf(Math.round(a / STEP))) < r;
   }
   /** Can a man of this team walk through piece k? */
-  passable(k: number, team: number) { const p = this.parts[k]; return !p.alive || (p.type === BT.Gate && (this.open || team === this.team)); }
+  passable(k: number, team: number) { const p = this.parts[k]; return !p.alive || (p.type === BT.Gate && (this.open || this.forced[k] || team === this.team)); }
   /** Half the clear width of an opening. */
   half(k: number) { return this.parts[k].alive ? 3.9 : 8.5; }
 
@@ -48,16 +62,23 @@ export class WallRing {
     let best = -1, bd = Infinity;
     for (let k = 0; k < WALL_PARTS; k++) {
       if (!this.passable(k, team)) continue;
-      const a = this.angleOf(k), d = Math.abs(wrap(a - from)) + Math.abs(wrap(to - a)) * 0.6 - (k === keep ? 0.35 : 0);
+      const a = this.angleOf(k), d = Math.abs(wrapAngle(a - from)) + Math.abs(wrapAngle(to - a)) * 0.6 - (k === keep ? 0.35 : 0);
       if (d < bd) { bd = d; best = k; }
     }
     return best;
   }
 
+  /** The nearest whole piece of plain wall: that is where the stairs are. */
+  stairs(a: number) {
+    const k = this.index(a), side = wrapAngle(a - this.angleOf(k)) < 0 ? -1 : 1;
+    for (let i = 0; i < WALL_PARTS; i++) { const q = (((k + (i % 2 ? 1 : -1) * side * ((i + 1) >> 1)) % WALL_PARTS) + WALL_PARTS) % WALL_PARTS; if (this.parts[q].alive && !WallRing.isGate(q)) return q; }
+    return k;
+  }
+
   /** Nearest standing gate to an angle. */
   gateNear(a: number) {
     let best = -1, bd = Infinity;
-    for (let k = 0; k < WALL_PARTS; k += WALL_PARTS / 4) { const d = Math.abs(wrap(this.angleOf(k) - a)); if (this.parts[k].alive && d < bd) { bd = d; best = k; } }
+    for (let k = 0; k < WALL_PARTS; k += WALL_PARTS / 4) { const d = Math.abs(wrapAngle(this.angleOf(k) - a)); if (this.parts[k].alive && d < bd) { bd = d; best = k; } }
     return best;
   }
 
@@ -66,19 +87,19 @@ export class WallRing {
     const inA = this.inside(ax, az), inB = this.inside(bx, bz), a = this.angle(ax, az), ra = Math.hypot(ax - this.x, az - this.z);
     if (inA && inB) return { x: bx, z: bz, pass: -1, near: false };
     const round = (to: number) => {
-      const d = wrap(to - a), step = Math.sign(d) * Math.min(Math.abs(d), 0.4);
+      const d = wrapAngle(to - a), step = Math.sign(d) * Math.min(Math.abs(d), 0.4);
       return { ...this.point(a + step, Math.max(this.r + 16, Math.min(ra, this.r + 40))), pass: -1, near: false };
     };
     if (!inA && !inB) {
       // straight on unless the town is in between
       const dx = bx - ax, dz = bz - az, L = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((this.x - ax) * dx + (this.z - az) * dz) / L));
       if (t <= 0 || t >= 1 || Math.hypot(ax + dx * t - this.x, az + dz * t - this.z) > this.r + 2) return { x: bx, z: bz, pass: -1, near: false };
-      const d = wrap(this.angle(bx, bz) - a);
+      const d = wrapAngle(this.angle(bx, bz) - a);
       return Math.abs(d) < 0.3 ? { x: bx, z: bz, pass: -1, near: false } : round(this.angle(bx, bz));
     }
     const k = this.opening(team, a, this.angle(bx, bz), keep);
     if (k < 0) return { ...this.point(a, this.r + (inA ? -12 : 14)), pass: -1, near: false };
-    const o = this.angleOf(k), off = wrap(a - o), rad = ra * Math.cos(off), lat = ra * Math.sin(off), lined = Math.abs(lat) < 4;
+    const o = this.angleOf(k), off = wrapAngle(a - o), rad = ra * Math.cos(off), lat = ra * Math.sin(off), lined = Math.abs(lat) < 4;
     const near = Math.abs(lat) < 34 && Math.abs(rad - this.r) < 46 && Math.abs(off) < 1;
     if (inA) return { ...this.point(o, lined && rad > this.r - 24 ? this.r + 18 : this.r - 18), pass: k, near };
     if (Math.abs(off) > 0.42) return { ...round(o), pass: k };

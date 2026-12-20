@@ -254,7 +254,10 @@ Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
 - **Leaving a battle.** The captain keeps your line and your orders as they are and only sends men who are close to the enemy into the fight (an attack nobody presses goes on after 90 seconds). Groups and the view are as you left them when you come back. A second enemy army that arrives while the first runs, or within two days of it, continues the same battle on the same field.
 - **Morale in battle.** Each battalion has morale (the thin bar on its card, and the mood when you point at it). It falls with losses, enemies in the flank or rear, long odds, cavalry charges and friends breaking nearby, and recovers when the men are left alone. At zero the battalion breaks: it runs in a loose crowd and ignores orders. If it gets clear it rallies and obeys again; after a third break, or with under a fifth of its men left, it leaves the field. Defenders of a town are steadier, and veterans hold longer. The rules are in `src/core/morale.ts`; the main game doesn't use them.
 - **After a defeat** the army runs from the field towards its nearest town, first as a crowd, then closing up again (the gold bar under its name). It takes 0.4 days after an ordered retreat, 1 to 2.3 after a rout, and less by an own town. Orders given meanwhile are carried out when it rallies. Enemies can't catch it until 1.5 days later. Morale comes back over the next days, fastest in an own town, and a shaken army breaks sooner.
-- Walled towns have to be besieged: foot and horse can only hack at gates, catapults can also knock down walls, and everybody then files through the breach.
+- **Sieges.** An army sent to a walled town camps around it and starts on ladders. Its panel (or the town's) shows what is ready and adds *Ladders* (0.45 days), a *Battering ram* (1.1) or a *Siege tower* (2.2); more men build faster. *Assault now* starts the battle with what there is. A besieged town earns, trains and grows nothing, and goes hungry from the third day. Go down to it to see the camp and the carpenters. Relief armies fight the besiegers in the open. The computer does the same to you.
+- **Walls.** Foot and archers can stand on them: they shoot 30% further, take half the arrows and throw stones on whoever is below. Attackers come over by ladder (hard against a manned wall) or siege tower (on equal terms), clear the wall walk, go down the stairs, and open the gates from within. A ram breaks a gate quickly and its roof stops most arrows; bare hands take far longer; only catapults bring walls down. The rules are in `src/core/siege.ts`.
+- **Everything can be destroyed:** houses, church, market, workshops, towers, keep, walls, tents. Right-click a house to burn it; fire can spread, and stray catapult stones hit whatever is there.
+- **Repairs.** A town keeps exactly the damage the battle left. Crews clear the ruins and rebuild: walls first, then keep, towers and workshops, and houses last. Workshops in ruins can't train, and a wall with a gap doesn't stop an army. Visit to watch.
 
 **Battle controls** (the same in the main game)
 
@@ -262,11 +265,12 @@ Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
 |---|---|
 | Click / drag a box | Select. Ctrl adds, double-click takes all of a kind in view, Ctrl+A everybody |
 | Unit cards | Click selects, Ctrl toggles, Shift takes a range, double-click goes there |
-| Right-click | March; on an enemy unit, gate or wall: attack it. Twice: run |
+| Right-click | March; on an enemy unit, gate, wall or house: attack it. On our own wall: man it. Twice: run |
 | Right-drag | Draw the line; every man's place is shown. Shift: one plain line |
 | Alt + right-drag | Move the formation as it stands, facing the way you drag |
 | Ctrl + an order | Attack anybody on the way |
 | Backspace, R, G, F, L, K | Halt, run/walk, guard, fire at will, loose order, skirmish |
+| U | Send foot and archers up onto the nearest wall |
 | Ctrl+G, Ctrl+1-9, 1-9 | Lock group, make a group, recall it |
 | Space (hold) | Show where every unit is ordered to stand |
 | P, − and + | Pause (orders still work), battle speed |

@@ -158,12 +158,35 @@ vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float faceDirection) {
 }
 `;
 
+/**
+ * Buildings (iData = seed, cut, ruin, fire): drawn only up to `cut` metres (0: whole) while they go up. `ruin` 0 to 1 knocks
+ * holes and blackens them; 1 is a burnt-out shell with ragged walls.
+ */
+const HOUSE_V = 'varying vec3 vL;\nvarying vec4 vB;\n';
+const HOUSE_F = /* glsl */`
+varying vec3 vL; varying vec4 vB;
+float hN(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float vN(vec3 p) {
+  vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hN(i), hN(i + vec3(1,0,0)), f.x), mix(hN(i + vec3(0,1,0)), hN(i + vec3(1,1,0)), f.x), f.y),
+    mix(mix(hN(i + vec3(0,0,1)), hN(i + vec3(1,0,1)), f.x), mix(hN(i + vec3(0,1,1)), hN(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+void cutHouse() {
+  if (vB.y > 0.0 && vL.y > vB.y) discard;
+  float r = vB.z;
+  if (r <= 0.0) return;
+  vec3 q = vL + vB.x * 37.0;
+  if (r > 0.99) { if (vL.y > 0.5 + 3.4 * pow(vN(vec3(q.x * 0.9, 0.0, q.z * 0.9)), 1.6) + 0.35 * vN(q * 3.0)) discard; }
+  else if (vL.y > 1.0 && vN(q * 0.85) * 0.75 + vN(q * 2.6) * 0.25 < (r - 0.12) * 0.62 * smoothstep(0.8, 4.0, vL.y)) discard;
+}
+`;
+
 const PRE = (dying: boolean) => (dying ? '#define DYING\n' + ANIM + DYING : ANIM);
 
 /** The single physically-based material every soldier, horse and building uses (and a variant for the dying and the dead). */
-export function menMaterial(dying = false) {
+export function menMaterial(dying = false, house = false) {
   shared.uAtlas.value = materialAtlas();
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0 });
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0, side: house ? THREE.DoubleSide : THREE.FrontSide });
   // ambient and reflections come from the scene's sky environment (see atmosphere.ts)
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = shared.uTime;
@@ -186,12 +209,30 @@ export function menMaterial(dying = false) {
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   if (BUMP[layer] > 0.0) normal = bumpN(-vViewPosition, normal, vec2(dFdx(tx.a), dFdy(tx.a)) * BUMP[layer] * 0.02, faceDirection);`);
   };
-  m.customProgramCacheKey = () => (dying ? 'realistic-men-dying' : 'realistic-men');
+  const men = m.onBeforeCompile;
+  if (house) m.onBeforeCompile = (sh, r) => { men.call(m, sh, r); houseShader(sh, true); };
+  m.customProgramCacheKey = () => (house ? 'realistic-house' : dying ? 'realistic-men-dying' : 'realistic-men');
   return m;
 }
 
+function houseShader(sh: { vertexShader: string; fragmentShader: string }, lit: boolean) {
+  sh.vertexShader = HOUSE_V + sh.vertexShader.replace('#include <project_vertex>', 'vL = position; vB = iData;\n#include <project_vertex>');
+  sh.fragmentShader = HOUSE_F + sh.fragmentShader.replace('#include <clipping_planes_fragment>', 'cutHouse();\n#include <clipping_planes_fragment>');
+  if (!lit) return;
+  sh.fragmentShader = sh.fragmentShader.replace('totalEmissiveRadiance += diffuseColor.rgb * vTeam * 0.3;', `totalEmissiveRadiance += diffuseColor.rgb * vTeam * 0.3;
+  if (vB.z > 0.0) {
+    float soot = smoothstep(0.75, 0.2, vN(vL * 0.8 + vB.x * 11.0) - vB.z * 0.45);
+    diffuseColor.rgb *= mix(1.0, 0.16, soot * min(1.0, vB.z * 1.3));
+  }
+  if (vB.w > 0.0) {
+    float g = vN(vec3(vL.x * 1.3, vL.y * 1.1 - uFlame * 1.6, vL.z * 1.3));
+    totalEmissiveRadiance += vec3(1.0, 0.32, 0.05) * smoothstep(0.62, 0.95, g) * vB.w * 2.6;
+  }`).replace('varying vec3 vL;', 'uniform float uFlame; varying vec3 vL;');
+  (sh as unknown as { uniforms: Record<string, unknown> }).uniforms.uFlame = shared.uTime;
+}
+
 /** Shadow-pass material that animates exactly like the main one (so pikes cast moving shadows). */
-export function menDepthMaterial(dying = false) {
+export function menDepthMaterial(dying = false, house = false) {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = shared.uTime;
@@ -202,6 +243,8 @@ export function menDepthMaterial(dying = false) {
         ? `die(transformed, nn); float g = dot(iMove.xy, transformed.xz); transformed.y = mix(transformed.y, g - 0.02, smoothstep(${(FALL_TIME - 0.8).toFixed(2)}, ${(FALL_TIME - 0.05).toFixed(2)}, iFall.x));`
         : 'animate(transformed, nn);') + ' }');
   };
-  m.customProgramCacheKey = () => (dying ? 'realistic-men-dying-depth' : 'realistic-men-depth');
+  const men = m.onBeforeCompile;
+  if (house) m.onBeforeCompile = (sh, r) => { men.call(m, sh, r); houseShader(sh, false); };
+  m.customProgramCacheKey = () => (house ? 'realistic-house-depth' : dying ? 'realistic-men-dying-depth' : 'realistic-men-depth');
   return m;
 }

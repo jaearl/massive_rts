@@ -1,8 +1,11 @@
 // Battlefield controls in the manner of the classic battle games: left button selects, right button orders (drag to draw the line,
 // double-click to run, click an enemy to attack). Also selection, battalion cards and labels, formation dragging, hotkeys and the order overlay.
 // Everything is local to this player (team 0). Used by the main game and by the campaign prototypes.
+import { GEAR_NAMES, Gear, climbs } from '../core/siege';
+import { WALL_PARTS, wrapAngle } from '../core/walls';
+import type { Obstacle } from '../core/sim';
 import { mood } from '../core/morale';
-import { BT, BUILDING_STATS, FOUND_COST, RANK_NAMES, TEAM_COLORS, UNIT_ICONS, UNIT_NAMES, UNIT_SHORT, UNIT_STATS } from '../core/config';
+import { BT, BUILDING_STATS, FOUND_COST, RANK_NAMES, TEAM_COLORS, UT, UNIT_ICONS, UNIT_NAMES, UNIT_SHORT, UNIT_STATS } from '../core/config';
 import { Battalion, Building, Sim, Stance, planLine } from '../core/sim';
 import { centroid, formArmy, formArmyAlong, isMixed, planArmyAlong } from '../core/tactics';
 import { bannerTop } from '../render/effects';
@@ -12,6 +15,8 @@ import type { RTSCamera } from './camera';
 import { el } from './hud';
 
 export interface ControlOptions {
+  /** Tell the player something. */
+  hint?: (s: string) => void;
   world: Sim;
   view: Scene3D;
   cam: RTSCamera;
@@ -42,6 +47,10 @@ export interface Controls {
   dispose(): void;
 }
 
+/** Signs on the cards: ladders, ram, siege tower. */
+const GEAR_ICONS = ['', '≣', '➤', '♖'];
+const HOUSES: Record<number, string> = { 0: 'Cottage', 1: 'Town house', 2: 'Market', 3: 'Church', 5: 'Tent', 11: 'Garden', 12: 'Well', 13: 'Pen' };
+
 export function battleControls(o: ControlOptions): Controls {
   const { world, view, cam, bottom } = o;
   const econ = o.econ ?? true, active = o.active ?? (() => true);
@@ -51,6 +60,7 @@ export function battleControls(o: ControlOptions): Controls {
   function on<K extends keyof WindowEventMap>(t: Window | HTMLElement, type: K, fn: (e: WindowEventMap[K]) => void) {
     t.addEventListener(type, (e) => { if (active()) fn(e as WindowEventMap[K]); }, { signal: abort.signal });
   }
+  const topOf = (b: Battalion) => view.heightAt(b.cx, b.cz) + (b.aloft ? 6 : 0) + bannerTop(cam.dist);
   const lines = new LineBatch((x, z) => view.heightAt(x, z));
   view.overlay.add(lines.mesh);
   const marks = new SlotMarks((x, z) => view.heightAt(x, z));
@@ -99,6 +109,7 @@ export function battleControls(o: ControlOptions): Controls {
   command('Fire at will', 'F', 'Shoot at whatever comes into range. Off: only at what you point out', fire, (b) => b.fire);
   command('Loose', 'L', 'Open order: arrows and stones do less harm, but the line is thinner', loose, (b) => b.loose);
   const lockBtn = command('Lock group', 'Ctrl+G', 'Clicking one of them selects all of them', lock);
+  const manBtn = command('Man the walls', 'U', 'Foot and archers go up onto the nearest stretch of wall. Or right-click the wall itself. Any march order brings them down again', () => manWalls());
   command('Battle line', 'J', 'Form a line here: foot in front, archers behind, horse on the wings', () => reform());
   const wider = el('button', '', toolbar, 'Wider ↔') as HTMLButtonElement;
   wider.onclick = () => { for (const b of selected()) { world.setWidth(b, Math.min(b.count, Math.round(b.width * 1.3) + 1)); } };
@@ -125,7 +136,7 @@ export function battleControls(o: ControlOptions): Controls {
   const cards = el('div', 'cards', bottom);
   dom.push(toolbar, cards);
   let cardKey = '';
-  const cardEls = new Map<number, { root: HTMLElement; count: HTMLElement; fill: HTMLElement; rank: HTMLElement; wind: HTMLElement; grp: HTMLElement; heart: HTMLElement; state: string }>();
+  const cardEls = new Map<number, { root: HTMLElement; count: HTMLElement; fill: HTMLElement; rank: HTMLElement; wind: HTMLElement; grp: HTMLElement; heart: HTMLElement; kit: HTMLElement; state: string }>();
   const stars = (n: number) => '★'.repeat(n);
   let lastClick = { id: -1, t: 0 }, anchor = -1;
   const groupOf = (b: Battalion) => { const n = groups.findIndex((g) => g.includes(b.id)); return `${n > 0 ? n : ''}${locks.some((l) => l.has(b.id)) ? '⛓' : ''}`; };
@@ -143,7 +154,7 @@ export function battleControls(o: ControlOptions): Controls {
         const bar = el('div', 'card-bar', root);
         const fill = el('div', 'card-fill', bar);
         const rank = el('div', 'card-rank', root), wind = el('div', 'card-wind', root), grp = el('div', 'card-grp', root);
-        const heart = el('div', 'card-heart', root);
+        const heart = el('div', 'card-heart', root), kit = el('div', 'card-kit', root);
         root.title = UNIT_SHORT[b.type];
         root.onmousedown = (e) => {
           e.stopPropagation();
@@ -158,14 +169,14 @@ export function battleControls(o: ControlOptions): Controls {
           } else select(mates(b));
           if (!e.shiftKey) anchor = b.id;
         };
-        cardEls.set(b.id, { root, count, fill, rank, wind, grp, heart, state: '' });
+        cardEls.set(b.id, { root, count, fill, rank, wind, grp, heart, kit, state: '' });
       }
     }
     for (const b of mine) {
       const c = cardEls.get(b.id);
       if (!c) continue;
       // only touch the DOM when something changed (hundreds of cards in big games)
-      const state = `${b.selected ? 1 : 0}${b.forming ? 1 : 0}${b.engageBat >= 0 || b.engageBld >= 0 ? 1 : 0}|${b.count}|${b.rank}|${Math.round(b.wind * 12)}|${groupOf(b)}|${world.nerve ? `${Math.round(b.morale * 24)}${b.broken ? 'b' : ''}${b.leaving ? 'l' : ''}` : ''}`;
+      const state = `${b.gear}${b.aloft ? 'u' : ''}${b.selected ? 1 : 0}${b.forming ? 1 : 0}${b.engageBat >= 0 || b.engageBld >= 0 ? 1 : 0}|${b.count}|${b.rank}|${Math.round(b.wind * 12)}|${groupOf(b)}|${world.nerve ? `${Math.round(b.morale * 24)}${b.broken ? 'b' : ''}${b.leaving ? 'l' : ''}` : ''}`;
       if (c.state === state) continue;
       c.state = state;
       c.root.classList.toggle('selected', b.selected);
@@ -173,7 +184,8 @@ export function battleControls(o: ControlOptions): Controls {
       c.root.classList.toggle('fighting', b.engageBat >= 0 || b.engageBld >= 0);
       c.count.textContent = String(b.count);
       c.rank.textContent = stars(b.rank);
-      c.root.title = `${b.count} of ${world.batSize(b.type)} ${UNIT_NAMES[b.type].toLowerCase()} · ${RANK_NAMES[b.rank]} · ${b.kills} kills${world.nerve ? ` · ${b.broken ? 'running' : mood(b.morale)}` : ''}`;
+      c.kit.textContent = b.gear ? GEAR_ICONS[b.gear] : b.aloft ? '♜' : ''; c.kit.title = b.gear ? GEAR_NAMES[b.gear] : 'On the wall';
+      c.root.title = `${b.count} of ${world.batSize(b.type)} ${UNIT_NAMES[b.type].toLowerCase()} · ${RANK_NAMES[b.rank]} · ${b.kills} kills${b.gear ? ` · ${GEAR_NAMES[b.gear].toLowerCase()}` : ''}${world.nerve ? ` · ${b.broken ? 'running' : mood(b.morale)}` : ''}`;
       c.wind.style.width = `${b.wind * 100}%`; c.wind.classList.toggle('low', b.wind < 0.3);
       c.grp.textContent = groupOf(b);
       if (world.nerve) {
@@ -183,6 +195,7 @@ export function battleControls(o: ControlOptions): Controls {
       c.fill.style.width = `${Math.min(100, (b.count / world.batSize(b.type)) * 100)}%`;
     }
     const sel = selected();
+    manBtn.classList.toggle('hidden', !world.ring || world.ring.team !== 0 || world.ring.gaps > WALL_PARTS / 2);
     for (const [btn, on] of lamps) btn.classList.toggle('active', sel.length > 0 && sel.every(on));
     lockBtn.classList.toggle('active', sel.length > 0 && locks.some((l) => sel.every((b) => l.has(b.id))));
   }
@@ -199,7 +212,7 @@ export function battleControls(o: ControlOptions): Controls {
       seen.add(b.id);
       let l = labels.get(b.id);
       if (!l) { l = el('div', 'blabel', labelLayer); labels.set(b.id, l); }
-      const p = view.project(b.cx, view.heightAt(b.cx, b.cz) + bannerTop(cam.dist), b.cz);
+      const p = view.project(b.cx, topOf(b), b.cz);
       if (!p) { if (l.style.display !== 'none') l.style.display = 'none'; continue; }
       if (l.style.display) l.style.display = '';
       l.style.transform = `translate(${p.x | 0}px, ${p.y | 0}px) translateX(-50%)`;
@@ -222,34 +235,67 @@ export function battleControls(o: ControlOptions): Controls {
   let cursor = { x: 0, y: 0 }, inView = false, edgeT = 0, lastFrame = 0;
   let lastLeft = { t: 0, id: -1 }, lastRight = { t: 0, x: 0, y: 0 };
   /** What the mouse is over. */
-  let over: { bat?: Battalion; bld?: Building } = {};
+  let over: Hit = {};
   /** The battalion under a screen point (its ranks, or its banner), or an enemy building. */
-  function under(x: number, y: number): { bat?: Battalion; bld?: Building } {
+  type Hit = { bat?: Battalion; bld?: Building; /** Where on the town wall. */ wall?: number; house?: Obstacle };
+  /** Which way along the ring the wall under a screen point lies, judged by the wall as drawn. */
+  function wallAt(x: number, y: number): { k: number; a: number } | null {
+    const r = world.ring;
+    if (!r) return null;
+    let best: { k: number; a: number } | null = null, deep = Infinity;
+    const cp = view.camera.position;
+    for (let i = 0; i < WALL_PARTS * 3; i++) {
+      const a = (i / (WALL_PARTS * 3)) * Math.PI * 2, k = r.index(a);
+      if (!r.parts[k].alive) continue;
+      const half = Math.PI / (WALL_PARTS * 3), at = (q: number, h: number) => { const p = r.point(q, r.poly(q)); return view.project(p.x, view.heightAt(p.x, p.z) + h, p.z); };
+      const p0 = at(a - half, 0), p1 = at(a + half, 0), q0 = at(a - half, 7.6), q1 = at(a + half, 7.6);
+      if (!p0 || !p1 || !q0 || !q1) continue;
+      const lo = Math.min(p0.x, p1.x) - 1, hi = Math.max(p0.x, p1.x) + 1, t = (x - p0.x) / (p1.x - p0.x || 1e-6);
+      // from afar the wall is a thin line: be generous
+      const slack = Math.max(3, 11 - Math.abs(p0.y - q0.y) / 2);
+      let hit = false;
+      if (hi - lo > 4) hit = x >= lo && x <= hi && y <= p0.y + (p1.y - p0.y) * t + slack && y >= q0.y + (q1.y - q0.y) * t - slack;
+      else hit = Math.abs(x - p0.x) < 7 && y <= Math.max(p0.y, p1.y) && y >= Math.min(q0.y, q1.y); // seen end on
+      if (!hit) continue;
+      const p = r.point(a, r.r), d = Math.hypot(p.x - cp.x, p.z - cp.z);
+      if (d < deep) { deep = d; best = { k, a }; }
+    }
+    return best;
+  }
+  function under(x: number, y: number): Hit {
     let best: Battalion | undefined, bd = Infinity;
     if (cam.dist < 420) for (const b of world.batList) {
       if (!b.count || b.forming) continue;
-      const p = view.project(b.cx, view.heightAt(b.cx, b.cz) + bannerTop(cam.dist), b.cz);
+      const p = view.project(b.cx, topOf(b), b.cz);
       if (!p) continue;
       const d = Math.hypot(p.x - x, (p.y + 8 - y) * 1.2);
       if (d < 20 && d < bd) { bd = d; best = b; }
     }
     if (best) return { bat: best };
+    const on = wallAt(x, y);
+    if (on) {
+      const r = world.ring!, up = world.batList.find((b) => b.aloft && b.count && Math.abs(wrapAngle(b.wa - on.a)) * r.r < b.frontage / 2 + 1);
+      return { wall: on.a, bld: r.team !== 0 ? r.parts[on.k] as Building : undefined, bat: up };
+    }
     const g = view.pick(x, y);
     if (!g) return {};
     bd = Math.max(1.5, cam.dist * 0.012);
     for (const b of world.batList) {
-      if (!b.count || b.forming) continue;
+      if (!b.count || b.forming || b.aloft) continue;
       const dx = g.x - b.cx, dz = g.z - b.cz, d = Math.max(Math.abs(dx * b.dx + dz * b.dz) - b.depth / 2, Math.abs(-dx * b.dz + dz * b.dx) - b.frontage / 2);
       if (d < bd) { bd = d; best = b; }
     }
     if (best) return { bat: best };
     let bld: Building | undefined, d0 = 2 + cam.dist * 0.01;
-    for (const b of world.buildings) if (b.alive && b.team !== 0) { const d = Math.hypot(b.x - g.x, b.z - g.z) - (b.type === BT.Wall ? 9 : BUILDING_STATS[b.type].radius); if (d < d0) { d0 = d; bld = b; } }
-    return bld ? { bld } : {};
+    for (const b of world.buildings) if (b.alive && b.team !== 0 && b.type < BT.Wall) { const d = Math.hypot(b.x - g.x, b.z - g.z) - (b.type === BT.Wall ? 9 : BUILDING_STATS[b.type].radius); if (d < d0) { d0 = d; bld = b; } }
+    if (bld) return { bld };
+    if (world.spare) return {};
+    const house = world.obstacles.find((q) => q.tough && q.hp > 0 && q.built > 0 && (q.team ?? world.townTeam) !== 0 && Math.hypot(q.x - g.x, q.z - g.z) < Math.max(1.7, q.radius));
+    return house ? { house } : {};
   }
   const tip = el('div', 'unittip hidden', document.body);
   dom.push(tip);
-  const doing = (b: Battalion) => b.broken ? (b.lost ? 'running from the field' : 'broken and running') : b.leaving ? 'falling back' : b.melee >= 0 ? 'fighting hand to hand' : b.engageBat >= 0 && UNIT_STATS[b.type].ranged ? 'shooting' : b.engageBld >= 0 ? 'attacking a building' : b.target >= 0 ? 'going in to attack' : b.moving ? (b.run ? 'running' : 'marching') : b.stance === 'hold' ? 'on guard' : 'standing by';
+  const doing = (b: Battalion) => b.broken ? (b.lost ? 'running from the field' : 'broken and running') : b.leaving ? 'falling back' : b.melee >= 0 ? (b.aloft ? 'fighting on the wall' : b.climb > 0 ? 'fighting for the top of the ladders' : 'fighting hand to hand') : b.climb > 0 && !b.aloft ? 'climbing' : b.raze ? 'burning a house' : b.gear && b.moving ? `bringing up the ${GEAR_NAMES[b.gear].toLowerCase()}` : b.engageBat >= 0 && UNIT_STATS[b.type].ranged ? 'shooting' : b.engageBld >= 0 ? 'attacking a building' : b.target >= 0 ? 'going in to attack' : b.moving ? (b.run ? 'running' : 'marching') : b.aloft ? 'on the wall' : b.stance === 'hold' ? 'on guard' : 'standing by';
   const breath = (b: Battalion) => (b.wind > 0.8 ? 'fresh' : b.wind > 0.5 ? 'warmed up' : b.wind >= 0.3 ? 'winded' : 'exhausted');
   let hoverAt = 0;
   function hover() {
@@ -257,11 +303,13 @@ export function battleControls(o: ControlOptions): Controls {
     if (now < hoverAt) return;
     hoverAt = now + 60;
     over = inView && active() && !leftDown && !rightDown ? under(cursor.x, cursor.y) : {};
-    const { bat, bld } = over, foe = (bat && bat.team !== 0) || bld, armed = selected().length > 0;
-    const cur = foe && armed ? 'crosshair' : bat?.team === 0 ? 'pointer' : 'default';
+    const { bat, bld, wall, house } = over, foe = (bat && bat.team !== 0) || bld || house, armed = selected().length > 0;
+    const cur = foe && armed ? 'crosshair' : bat?.team === 0 || (wall !== undefined && armed) ? 'pointer' : 'default';
     if (canvas.style.cursor !== cur) canvas.style.cursor = cur;
     const t = bat ? `<b>${UNIT_NAMES[bat.type]}</b>${bat.rank ? ' ' + stars(bat.rank) : ''}<br>${bat.count} men · ${bat.kills} kills<br>${doing(bat)}${bat.team === 0 ? ' · ' + breath(bat) : ''}${world.nerve && !bat.broken ? `<br>morale: ${mood(bat.morale)}` : ''}`
-      : bld ? `<b>${BUILDING_STATS[bld.type].name}</b><br>${Math.round((bld.hp / bld.maxHp) * 100)}% standing${bld.type === BT.Wall ? '<br>only engines can break it' : ''}` : '';
+      : bld ? `<b>${BUILDING_STATS[bld.type].name}</b><br>${Math.round((bld.hp / bld.maxHp) * 100)}% standing${bld.type === BT.Wall ? '<br>stones break it, ladders and towers go over it' : bld.type === BT.Gate ? '<br>a ram is quickest' : ''}`
+      : house ? `<b>${HOUSES[house.kind] ?? 'House'}</b><br>${Math.round(house.hp * 100)}% standing${house.fire > 0.1 ? ' · on fire' : ''}<br>right-click to burn it down`
+      : wall !== undefined && armed ? '<b>Our wall</b><br>right-click to man it' : '';
     tip.classList.toggle('hidden', !t);
     if (!t) return;
     if (tip.innerHTML !== t) tip.innerHTML = t;
@@ -306,7 +354,7 @@ export function battleControls(o: ControlOptions): Controls {
         const y0 = Math.min(e.clientY, leftDown.y), y1 = Math.max(e.clientY, leftDown.y);
         const hit = world.teamBattalions(0).filter((b) => {
           const p = view.project(b.cx, view.heightAt(b.cx, b.cz), b.cz);
-          const q = view.project(b.cx, view.heightAt(b.cx, b.cz) + bannerTop(cam.dist), b.cz);
+          const q = view.project(b.cx, topOf(b), b.cz);
           return [p, q].some((r) => r && r.x >= x0 && r.x <= x1 && r.y >= y0 && r.y <= y1);
         });
         select(hit.flatMap(mates), e.shiftKey || e.ctrlKey);
@@ -331,16 +379,51 @@ export function battleControls(o: ControlOptions): Controls {
           if (e.altKey) world.orderGroupMove(sel, rightDown.gx, rightDown.gz, e.ctrlKey, { x: rightCur.gx - rightDown.gx, z: rightCur.gz - rightDown.gz });
           else if (isMixed(sel) && !e.shiftKey) formArmyAlong(world, sel, rightDown.gx, rightDown.gz, rightCur.gx, rightCur.gz, e.ctrlKey);
           else world.orderLine(sel, rightDown.gx, rightDown.gz, rightCur.gx, rightCur.gz, e.ctrlKey);
-        } else if (twice) { /* the same order again, at the double */ } else if (t.bat && t.bat.team !== 0) for (const b of sel) world.orderAttack(b, t.bat);
+        } else if (twice) { /* the same order again, at the double */ } else if (t.wall !== undefined) toWall(sel, t);
+        else if (t.bat && t.bat.team !== 0) for (const b of sel) world.orderAttack(b, t.bat);
         else if (t.bld) for (const b of sel) world.orderAttackBuilding(b, t.bld);
+        else if (t.house) for (const b of sel) world.orderRaze(b, t.house);
         else world.orderGroupMove(sel, rightDown.gx, rightDown.gz, e.ctrlKey);
         for (const b of sel) b.run = twice && b.wind > 0.05;
-        if (!rightCur) flash.push({ x: rightDown.gx, z: rightDown.gz, t: now, foe: !!t.bld || (!!t.bat && t.bat.team !== 0) });
+        if (!rightCur) flash.push({ x: rightDown.gx, z: rightDown.gz, t: now, foe: !!t.bld || !!t.house || (!!t.bat && t.bat.team !== 0) });
         lastRight = { t: now, x: e.clientX, y: e.clientY };
       }
       rightDown = null; rightCur = null;
     }
   });
+
+  /** Up onto our own wall around `a`, side by side. Returns how many can go. */
+  function post(bs: Battalion[], a: number) {
+    const r = world.ring!, up = bs.filter(climbs), w = (b: Battalion) => Math.ceil(b.count / 3) * 1.15 + 3, all = up.reduce((q, b) => q + w(b), 0);
+    const off = (b: Battalion) => wrapAngle((b.aloft ? b.wa : r.angle(b.cx, b.cz)) - a);
+    let at = a - all / 2 / r.r;
+    for (const b of up.sort((p, q) => off(p) - off(q))) { world.orderPost(b, at + w(b) / 2 / r.r); at += w(b) / r.r; }
+    return up.length;
+  }
+  function manWalls() {
+    const r = world.ring, sel = selected();
+    if (!r || r.team !== 0 || !sel.length) return;
+    // everybody to the stretch nearest to him, neighbours beside each other
+    const left = new Set(sel.filter(climbs)), at = (b: Battalion) => (b.aloft ? b.wa : r.angle(b.cx, b.cz));
+    if (!left.size) { o.hint?.('Only foot and archers can go up on the walls.'); return; }
+    while (left.size) { const b = [...left][0], a = at(b), g = [...left].filter((q) => Math.abs(wrapAngle(at(q) - a)) < 0.5); for (const q of g) left.delete(q); post(g, a); }
+  }
+  /** Right click on a wall: man it if it is ours, else get over it, through it, or shoot at whoever is on it. */
+  function toWall(sel: Battalion[], t: Hit) {
+    const r = world.ring!, a = t.wall!;
+    if (r.team === 0 || r.open) { if (!post(sel, a)) o.hint?.('Only foot and archers can go up on the walls.'); return; }
+    const gate = t.bld?.type === BT.Gate;
+    let stuck = 0;
+    for (const b of sel) {
+      const st = UNIT_STATS[b.type];
+      if (st.ranged && b.type !== UT.Siege && t.bat && t.bat.team !== 0) { world.orderAttack(b, t.bat); continue; }
+      if (b.aloft) { world.orderPost(b, a); continue; }
+      if (!t.bld) continue;
+      if (!gate && b.type !== UT.Siege && (!climbs(b) || st.ranged || ((b.gear === Gear.None || b.gear === Gear.Ram) && !r.docks.some((d) => d.team === 0)))) { stuck++; continue; }
+      world.orderAttackBuilding(b, t.bld);
+    }
+    if (stuck) o.hint?.(stuck === sel.length ? 'They have nothing to climb with. Ladders and towers are built while besieging; any foot can break down a gate.' : 'Those without ladders stay where they are.');
+  }
 
   const onScreen = (b: Battalion) => { const p = view.project(b.cx, view.heightAt(b.cx, b.cz), b.cz); return !!p && p.x > 0 && p.y > 0 && p.x < innerWidth && p.y < innerHeight; };
   /** Rings that close on the spot an order was given. */
@@ -362,6 +445,7 @@ export function battleControls(o: ControlOptions): Controls {
     if (k === 'f' && !e.ctrlKey) fire();
     if (k === 'escape') { select([]); placingRally = false; rallyBtn.classList.remove('armed'); }
     if (k === 'j') reform();
+    if (k === 'u' && !e.ctrlKey) manWalls();
     if (econ && k === 't') foundBase();
     if (econ && k === 'o' && !e.ctrlKey) { if (e.shiftKey) world.setRally(0, null); else setRally(); }
     if (k === 'v') view.setStyle(view.style === 'lowpoly' ? 'voxel' : 'lowpoly');
@@ -465,6 +549,7 @@ export function battleControls(o: ControlOptions): Controls {
     const now = performance.now();
     while (flash.length && now - flash[0].t > 500) flash.shift();
     for (const f of flash) lines.circle(f.x, f.z, (1 - (now - f.t) / 500) * cam.dist * 0.03 + 0.4, f.foe ? ATTACK_COL : ORDER_COL);
+    if (over.house) lines.circle(over.house.x, over.house.z, over.house.radius + 1.2, ATTACK_COL);
     if (over.bat && !over.bat.selected) { const b = over.bat, sp = b.spacing; lines.footprint(b.ax + b.dx * sp / 2, b.az + b.dz * sp / 2, b.dx, b.dz, b.frontage, b.depth, b.team === 0 ? 0xffffff : ATTACK_COL); }
     if (over.bld) lines.circle(over.bld.x, over.bld.z, over.bld.type >= BT.Wall ? 8 : BUILDING_STATS[over.bld.type].radius + 1, ATTACK_COL);
     const sel = selected();

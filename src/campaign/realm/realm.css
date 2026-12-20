@@ -85,3 +85,6 @@ button.go { background: #8a6424; border-color: var(--gold); font-size: 15px; pad
   .rtop { left: 320px; right: 258px; transform: none; gap: 8px; flex-wrap: wrap; white-space: normal; } .rclock, .rgold { min-width: 0; }
   .bbar { top: 92px; width: 360px; } .log { width: 300px; }
 }
+.siege { text-align: left; border-top: 1px solid rgba(255, 255, 255, 0.12); margin-top: 6px; padding-top: 2px; } .siege .shave { font-size: 12px; line-height: 1.4; }
+.siege .works { grid-template-columns: 1fr; } .siege .works em { float: right; } .siege .works span { display: inline; }
+.smake { display: flex; gap: 4px; margin: 6px 0 4px; } .smake button { flex: 1; padding: 4px 2px; font-size: 11px; } .smake em { display: block; font-style: normal; font-size: 9px; color: var(--muted); }

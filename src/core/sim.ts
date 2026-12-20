@@ -8,6 +8,7 @@ import {
 } from './config';
 import { BASE_SITES, EXPANSION_SITES, Terrain, VILLAGE_SITES, rng } from './terrain';
 
+import { Dock, Gear, crater, escalade, hitObstacle, narrow, orderPost, overTheTop, pelt, razing, stepFires, stepRing, stepWall, wallFoe } from './siege';
 import { WALL_PARTS, WallRing } from './walls';
 
 export type Stance = 'aggressive' | 'hold' | 'skirmish';
@@ -44,7 +45,7 @@ export type SimEvent =
   | { k: 'spawn'; bat: number; n: number; x: number; z: number }
   | { k: 'death'; bat: number; n: number; melee: boolean }
   /** `at`: practice shots at a mark, at nobody (`to` is then -1). */
-  | { k: 'volley'; from: number; to: number; n: number; stone: boolean; t: number; at?: { x: number; z: number } }
+  | { k: 'volley'; from: number; to: number; n: number; stone: boolean; t: number; at?: { x: number; z: number; /** Spread (m). */ r?: number } }
   | { k: 'gone'; bat: number }
   | { k: 'arms'; team: number; level: number }
   /** n soldiers of battalion 'from' joined battalion 'to' (they walk over, nobody dies). */
@@ -186,6 +187,19 @@ export class Battalion {
   pass = -1;
   /** Standing within the town walls. */
   inside = false;
+  /** Up on the wall walk, and how far up (or down) the battalion is: 0 to 1. `wa` is where on the ring, `post` where it was sent (NaN: down). */
+  aloft = false;
+  climb = 0;
+  wa = 0;
+  post = NaN;
+  /** Width on level ground, for when they come down. */
+  floor = 0;
+  /** Ladders, ram or tower they carry; the stretch of wall it is meant for, and the ladders they climb by. */
+  gear: Gear = Gear.None;
+  site = -1;
+  dock: Dock | null = null;
+  /** A house they were told to bring down. */
+  raze: Obstacle | null = null;
   /** Speed multiplier for controllers (a marching column moves faster than a battle line). */
   pace = 1;
   /** Heart left in the men, 1 to 0 (see morale.ts). `start` is how many they were when the battle began. */
@@ -210,7 +224,7 @@ export class Battalion {
     this.az = this.tz = this.oz = this.cz = z;
     this.width = UNIT_STATS[type].width;
   }
-  get spacing() { return this.loose ? UNIT_STATS[this.type].spacing * 1.8 : UNIT_STATS[this.type].spacing; }
+  get spacing() { return this.aloft ? Math.min(1.15, UNIT_STATS[this.type].spacing) : this.loose ? UNIT_STATS[this.type].spacing * 1.8 : UNIT_STATS[this.type].spacing; }
   get files() { return Math.max(1, Math.min(this.width, this.count)); }
   get ranks() { return Math.max(1, Math.ceil(this.count / this.files)); }
   get frontage() { return this.files * this.spacing; }
@@ -231,6 +245,8 @@ export class Building {
   prodTimer = 0;
   prodCount = 1;
   atkCd = 0;
+  /** On fire, 0 to 1. */
+  fire = 0;
   /** Facing of the base this building belongs to. */
   fx = 0; fz = 1;
   base = -1;
@@ -252,7 +268,15 @@ export class Village {
 
 /** A peasant who walks to construction sites and builds or repairs. Not part of any battalion. */
 /** Something in the way that is not a Building. `kind` picks the model, `built` is how much of it stands (both up to the renderer). */
-export interface Obstacle { x: number; z: number; radius: number; yaw: number; kind: number; built: number; }
+export interface Obstacle {
+  x: number; z: number; radius: number; yaw: number; kind: number; built: number;
+  /** What it takes to bring it down (missing: it cannot be harmed), how much of it is left, and how fiercely it burns. */
+  tough?: number; hp: number; fire: number;
+  /** Whose it is, when it does not belong to the town. */
+  team?: number;
+  /** Being rebuilt from rubble, or patched up, this far (the renderer's business). */
+  mend?: number;
+}
 
 export class Builder {
   alive = true;
@@ -264,6 +288,8 @@ export class Builder {
   plan = -1;
   state: 'idle' | 'walk' | 'build' | 'flee' = 'idle';
   dx = 0; dz = 1;
+  /** What they carry: 1 planks, 2 pulling a cart, 3 a basket (cosmetic). */
+  load = 0;
   /** Where a fleeing builder is running to. */
   fleeX = 0; fleeZ = 0;
   constructor(public id: number, public team: number, public home: number, public x: number, public z: number) {
@@ -312,6 +338,17 @@ export class Sim {
   ring: WallRing | null = null;
   /** Houses and the like: soldiers step around them, nothing else. */
   obstacles: Obstacle[] = [];
+  /** Nobody fights (somebody came to look at a siege). `spare`: nothing is wrecked any more, the town has fallen. */
+  truce = false;
+  spare = false;
+  /** Whose town stands here (-1: nobody's), and where crews are at work (for the renderer). */
+  townTeam = -1;
+  crews: { x: number; z: number; r: number; h?: number }[] = [];
+  docked = 0;
+  /** Missiles on their way to houses; what collapsed and what else happened since somebody last looked. */
+  thrown: { t: number; o: Obstacle; dmg: number; fire: number }[] = [];
+  falls: { x: number; z: number; r: number }[] = [];
+  notes: { k: 'gate' | 'breach'; team: number }[] = [];
   /** Worn-down battalions may join up. */
   merging = true;
   /** Battalions can lose heart and run. How badly each side takes it, where its men run to, and who broke or rallied lately. */
@@ -631,7 +668,8 @@ export class Sim {
     b.odx = b.dx = dx / len; b.odz = b.dz = dz / len;
     if (width) this.setWidth(b, width);
     b.tx = b.ox = x; b.tz = b.oz = z;
-    b.target = b.targetBld = -1;
+    b.target = b.targetBld = -1; b.raze = null; b.post = NaN; b.dock = null; b.site = -1;
+    if (!b.aloft) b.climb = 0;
     b.mode = attack ? 'attack' : 'move';
     if (b.forming) {
       b.forming = false;
@@ -650,12 +688,22 @@ export class Sim {
   /** Bring one building (or a gate, or a stretch of wall) down. */
   orderAttackBuilding(b: Battalion, bl: Building) {
     if (!b.alive || b.deaf || !bl.alive || bl.team === b.team) return;
+    if (b.aloft && bl.type >= BT.Wall) { orderPost(this, b, this.ring!.angle(bl.x, bl.z)); return; }
     this.orderMove(b, bl.x, bl.z, bl.x - b.cx, bl.z - b.cz, undefined, true);
     b.targetBld = bl.id;
   }
+  /** Burn or break down a house. */
+  orderRaze(b: Battalion, o: Obstacle) {
+    if (!b.alive || b.deaf || !o.tough || o.hp <= 0) return;
+    this.orderMove(b, o.x, o.z, o.x - b.cx, o.z - b.cz, undefined, true);
+    b.raze = o;
+  }
+  /** Up onto the town wall at this angle. False: they cannot get there. */
+  orderPost(b: Battalion, a: number) { return orderPost(this, b, a); }
   /** Stop and stand here. */
   orderHalt(b: Battalion) {
     if (!b.alive || b.forming || b.deaf) return;
+    if (b.aloft) { b.post = b.wa; b.mode = 'idle'; b.target = b.targetBld = -1; b.raze = null; return; }
     this.orderMove(b, b.ax, b.az, b.dx, b.dz);
     b.mode = 'idle'; b.run = false;
   }
@@ -813,11 +861,12 @@ export class Sim {
   }
 
   damageBuilding(b: Building, amt: number, fromTeam: number) {
-    if (!b.alive) return;
+    if (!b.alive || this.spare) return;
     b.hp -= amt;
     if (b.hp > 0) return;
     b.alive = false;
-    if (b.type >= BT.Wall && this.ring) this.ring.breaches++;
+    this.falls.push({ x: b.x, z: b.z, r: b.type >= BT.Wall ? 9 : b.radius + 2 });
+    if (b.type >= BT.Wall && this.ring) { this.ring.breaches++; this.notes.push({ k: 'breach', team: 1 - b.team }); }
     const t = this.teams[b.team];
     if (b.slot >= 0) t.layout[b.slot].used = -1;
     if (b.prodType >= 0) t.queued[b.prodType] -= b.prodCount;
@@ -858,12 +907,14 @@ export class Sim {
       if (this.econ) for (const t of this.teams) { this.tryPendingFound(t); this.tryPendingResearch(t); this.baseBuilder(t); }
       this.mergeRemnants();
       if (++this.seconds % 10 === 0) this.bury();
+      stepFires(this);
     }
     if (this.econ) for (const t of this.teams) this.economy(t, dt);
     this.villageTimer += dt;
     if (this.villageTimer >= 0.5) { this.villageTimer -= 0.5; this.updateVillages(0.5); }
     for (const b of this.batList) this.geometry(b);
     if (this.nerve && this.tick % 10 === 0) stepMorale(this, dt * 10);
+    if (this.ring) stepRing(this);
     for (const b of this.batList) this.think(b);
     // melee is resolved simultaneously: everyone strikes, then casualties are applied
     this.meleeHits.length = 0;
@@ -882,7 +933,7 @@ export class Sim {
     b.cx = b.ax - b.dx * half;
     b.cz = b.az - b.dz * half;
     b.radius = Math.hypot(b.frontage, b.depth) / 2;
-    if (this.ring) b.inside = this.ring.inside(b.cx, b.cz);
+    if (this.ring) b.inside = b.aloft || this.ring.inside(b.cx, b.cz);
   }
 
   /**
@@ -891,7 +942,7 @@ export class Sim {
    */
   private mergeRemnants() {
     if (!this.merging) return;
-    const idle = this.batList.filter((b) => b.count > 0 && !b.deaf && !b.forming && !b.moving && b.melee < 0
+    const idle = this.batList.filter((b) => b.count > 0 && !b.aloft && !b.dock && !b.gear && !b.deaf && !b.forming && !b.moving && b.melee < 0
       && b.engageBat < 0 && b.engageBld < 0 && !b.selected && b.count < this.batSize(b.type) * 0.5);
     for (let i = 0; i < idle.length; i++) {
       const a = idle[i];
@@ -935,19 +986,20 @@ export class Sim {
   private walled(b: Battalion, e: Battalion) {
     const r = this.ring;
     if (!r || b.inside === e.inside) return false;
-    const gap = (k: number) => !r.parts[k].alive || (r.open && r.parts[k].type === BT.Gate);
+    const gap = (k: number) => !r.parts[k].alive || ((r.open || r.forced[k]) && r.parts[k].type === BT.Gate);
     return !gap(r.index(r.angle(e.cx, e.cz))) && !gap(r.index(r.angle(b.cx, b.cz)));
   }
   /** This battalion is outside shut gates. */
-  private shutOut(b: Battalion) { const r = this.ring; return !!r && !r.open && b.team !== r.team && !r.breaches && !r.inside(b.ax, b.az); }
+  private shutOut(b: Battalion) { const r = this.ring; return !!r && !r.open && b.team !== r.team && !r.ways && !b.aloft && !r.inside(b.ax, b.az); }
 
   /** Outside shut gates with orders that lead inside: break in. Returns false when there is nothing to break. */
   private besiege(b: Battalion) {
     const r = this.ring!, st = UNIT_STATS[b.type], a = r.angle(b.ax, b.az);
     const told = b.targetBld >= 0 ? this.buildings[b.targetBld] : undefined;
+    if (escalade(this, b)) return true;
     if (b.type === UT.Siege) {
       const bl = told?.alive && told.type >= BT.Wall ? told : (r.parts[r.index(a)] as Building);
-      const range = st.range * this.teams[b.team].mods.range[b.type], g = this.gapToBuilding(b, bl);
+      const range = this.reachOf(b), g = this.gapToBuilding(b, bl);
       b.engageBld = bl.id;
       this.turnToward(b, bl.x - b.ax, bl.z - b.az, 0.08);
       if (g > range * 0.92) { const l = Math.hypot(bl.x - b.ax, bl.z - b.az) || 1, k = g - range * 0.85; b.tx = b.ax + ((bl.x - b.ax) / l) * k; b.tz = b.az + ((bl.z - b.az) / l) * k; } else { b.tx = b.ax; b.tz = b.az; }
@@ -968,13 +1020,22 @@ export class Sim {
     return true;
   }
 
+  /** How far a battalion shoots: further from up on a wall. */
+  reachOf(b: Battalion) { return UNIT_STATS[b.type].range * this.teams[b.team].mods.range[b.type] * (b.aloft ? 1.3 : 1); }
+  /** Something thrown at somebody: `n` pieces seen in the air, `dmg` when they land after `t` seconds. */
+  shoot(b: Battalion, e: Battalion, dmg: number, n: number, t: number) {
+    this.pending.push({ t: this.time + t, team: b.team, bat: e.id, bld: -1, dmg, type: b.type, splash: 0, from: b.id });
+    this.events.push({ k: 'volley', from: b.id, to: e.id, n, stone: false, t });
+  }
+
   /** Decide what each battalion is fighting and where its anchor should go. */
   private think(b: Battalion) {
     if (b.count === 0) { b.melee = b.engageBat = b.engageBld = -1; return; }
+    if (this.truce) { b.melee = b.engageBat = b.engageBld = -1; b.tx = b.ox; b.tz = b.oz; this.turnToward(b, b.odx, b.odz, 0.06); return; }
     if (b.broken) { b.melee = b.engageBat = b.engageBld = -1; b.tx = b.ox; b.tz = b.oz; this.turnToward(b, b.tx - b.ax, b.tz - b.az, 0.3); return; }
     const st = UNIT_STATS[b.type];
     const mods = this.teams[b.team].mods;
-    const range = st.range * mods.range[b.type];
+    const range = this.reachOf(b);
     const reach = MELEE_REACH[b.type];
     const told = b.target >= 0 ? this.bats[b.target] : undefined;
     if (b.target >= 0 && (!told || !told.alive || !told.count)) { b.target = -1; this.orderHalt(b); }
@@ -986,6 +1047,11 @@ export class Sim {
     }
     if (told && b.target >= 0) { b.ox = told.cx; b.oz = told.cz; b.mode = 'attack'; }
     const ring = this.ring;
+
+    // hand to hand at the head of the ladders
+    const duel = ring ? wallFoe(this, b) : null;
+    if (duel) { b.melee = b.engageBat = duel.id; b.engageBld = -1; return; }
+    if (b.aloft) overTheTop(this, b);
 
     // nearest enemy formation
     let near: Battalion | null = null, nearGap = Infinity;
@@ -999,7 +1065,7 @@ export class Sim {
       if (qx * qx + qz * qz > reach * reach) continue;
       const g = this.gap(b, e);
       // walls keep blades apart; a unit sent in goes after them only once there is a way through
-      if (ring && !st.ranged && this.walled(b, e) && (b.mode !== 'attack' || g < 4 || (b.team !== ring.team && !ring.open && !ring.breaches))) continue;
+      if (ring && !st.ranged && this.walled(b, e) && (b.mode !== 'attack' || g < 4 || (b.team !== ring.team && !ring.open && !ring.ways))) continue;
       if (e.id === prevId) prevGap = g;
       if (g < nearGap) { nearGap = g; near = e; }
       if (!UNIT_STATS[e.type].ranged && g < threatGap) { threatGap = g; threat = e; }
@@ -1027,8 +1093,10 @@ export class Sim {
     }
 
     const goal = told && b.target >= 0 ? told : null;
-    if (ring && this.shutOut(b)) {
-      const wants = b.targetBld >= 0 || (b.mode === 'attack' && (goal ? goal.inside : ring.inside(b.ox, b.oz)));
+    if (b.raze && razing(this, b)) return;
+    if (ring && b.dock && !b.aloft && b.team !== ring.team && escalade(this, b)) return;
+    if (ring && (this.shutOut(b) || (b.targetBld >= 0 && b.gear !== Gear.None && !b.inside && b.team !== ring.team))) {
+      const wants = b.targetBld >= 0 || !!b.raze || (b.mode === 'attack' && (goal ? goal.inside : ring.inside(b.ox, b.oz)));
       const free = near && nearGap < 32 && !near.inside && !goal;
       if (wants && !free && !(st.ranged && b.type !== UT.Siege) && this.besiege(b)) return;
     }
@@ -1087,7 +1155,8 @@ export class Sim {
     }
   }
 
-  private turnToward(b: Battalion, x: number, z: number, rate: number) {
+  turnToward(b: Battalion, x: number, z: number, rate: number) {
+    if (b.aloft) return;
     const l = Math.hypot(x, z);
     if (l < 1e-6) return;
     const want = Math.atan2(x / l, z / l);
@@ -1117,11 +1186,12 @@ export class Sim {
       const sideLen = Math.abs(side) > 0.5 ? e.frontage : e.depth;
       const contact = Math.min(b.frontage, sideLen + 2);
       const fighters = Math.min(b.count, FIGHTING_RANKS[b.type] * Math.max(1, Math.ceil(contact / b.spacing)));
-      let mult = st.bonus[e.type] * dmgMul;
-      if (side < -0.5) mult *= 2.0; // rear
+      const [room, edge] = narrow(b, e);
+      let mult = st.bonus[e.type] * dmgMul * edge;
+      if (room < Infinity) { /* no flanks up there */ } else if (side < -0.5) mult *= 2.0; // rear
       else if (side <= 0.5) mult *= 1.5; // flank
       if (st.ranged || b.type === UT.Siege) mult *= RANGED_IN_MELEE;
-      let dmg = fighters * (st.dmg / st.cooldown) * mult * MELEE_PACE * dt;
+      let dmg = Math.min(fighters, room) * (st.dmg / st.cooldown) * mult * MELEE_PACE * dt;
       // a running cavalry charge lands one heavy blow on contact
       if (b.type === UT.Cav && b.charge > 10) {
         dmg += fighters * st.dmg * 2.4 * st.bonus[e.type] * dmgMul * mods.charge[b.type] * this.teams[e.team].mods.chargeTaken[e.type];
@@ -1131,8 +1201,9 @@ export class Sim {
       this.meleeHits.push({ bat: e.id, dmg, team: b.team, from: b.id });
       return;
     }
+    if (b.aloft && !st.ranged && b.cd <= 0 && !this.truce) pelt(this, b);
     if (st.ranged && b.cd <= 0) {
-      const range = st.range * mods.range[b.type];
+      const range = this.reachOf(b);
       const e = b.engageBat >= 0 ? this.bats[b.engageBat] : undefined;
       if (e && e.alive && e.count) {
         const dx = e.cx - b.cx, dz = e.cz - b.cz, d = Math.hypot(dx, dz) || 1;
@@ -1157,7 +1228,7 @@ export class Sim {
       if (!bl.alive) return;
       const g = this.gapToBuilding(b, bl);
       if (st.ranged) {
-        const range = st.range * mods.range[b.type];
+        const range = this.reachOf(b);
         if (b.cd <= 0 && g <= range) {
           b.cd = st.cooldown;
           const d = Math.hypot(bl.x - b.cx, bl.z - b.cz);
@@ -1167,7 +1238,10 @@ export class Sim {
         }
       } else if (g < MELEE_REACH[b.type] + 1) {
         const fighters = Math.min(b.count, Math.ceil((bl.radius * 2) / b.spacing) * 2);
-        this.damageBuilding(bl, fighters * (st.dmg / st.cooldown) * dmgMul * st.vsBuilding * dt, b.team);
+        // bare hands get nowhere against oak and iron; a ram does
+        const ram = bl.type === BT.Gate ? (b.gear === Gear.Ram ? 1 : 0.2) : 1;
+        this.damageBuilding(bl, (fighters * (st.dmg / st.cooldown) * dmgMul * st.vsBuilding * ram + (ram === 1 && bl.type === BT.Gate ? 330 : 0)) * dt, b.team);
+        if (bl.type < BT.Wall && bl.type !== BT.Keep && bl.type !== BT.Tower && this.ring) bl.fire = Math.min(1, bl.fire + dt * 0.05);
       }
     }
   }
@@ -1211,6 +1285,7 @@ export class Sim {
   }
 
   private move(b: Battalion, dt: number) {
+    if (this.ring && (b.aloft || b.dock || b.post === b.post) && stepWall(this, b, dt)) return;
     const way = this.ring ? this.through(b) : b;
     const dx = way.tx - b.ax, dz = way.tz - b.az;
     const d = Math.hypot(dx, dz);
@@ -1220,7 +1295,8 @@ export class Sim {
     if (!b.moving) return;
     const mods = this.teams[b.team].mods;
     let spd = UNIT_STATS[b.type].speed * mods.speed * mods.speedT[b.type] * 0.92 * this.goAt(b.ax, b.az) * this.climb(b.ax, b.az) * b.pace;
-    if (running || b.broken) spd *= RUN.speed;
+    if (b.gear === Gear.Tower) spd = Math.min(spd, 1.5 * b.pace); else if (b.gear === Gear.Ram) spd = Math.min(spd, 2.1 * b.pace);
+    else if (running || b.broken) spd *= RUN.speed;
     if (b.melee >= 0) spd *= 0.25; // shoving
     const s = Math.min(d, spd * dt);
     b.ax += (dx / d) * s;
@@ -1231,6 +1307,7 @@ export class Sim {
   }
 
   private resolveHits() {
+    if (this.thrown.length) this.thrown = this.thrown.filter((h) => { if (h.t > this.time) return true; hitObstacle(this, h.o, h.dmg, h.fire); return false; });
     if (!this.pending.length) return;
     const keep: PendingHit[] = [];
     for (const h of this.pending) {
@@ -1238,7 +1315,9 @@ export class Sim {
       if (h.bat >= 0) {
         const e = this.bats[h.bat];
         if (e && e.alive) {
-          const shield = h.type === UT.Archer ? this.teams[e.team].mods.arrowTaken[e.type] : 1;
+          const cover = h.type === UT.Siege ? 1 : e.aloft ? 0.5 : e.gear === Gear.Ram || e.gear === Gear.Tower ? 0.3 : 1;
+          if (h.type === UT.Siege && this.obstacles.length) crater(this, e.cx + (this.random() - 0.5) * 12, e.cz + (this.random() - 0.5) * 12, h.dmg * 0.4);
+          const shield = cover * (h.type === UT.Archer ? this.teams[e.team].mods.arrowTaken[e.type] : 1);
           this.damageBattalion(e, h.dmg * shield, h.team, false, h.from);
         }
       } else if (h.bld >= 0) {
@@ -1249,6 +1328,7 @@ export class Sim {
   }
 
   private updateDefenses(dt: number) {
+    if (this.truce) return;
     for (const bl of this.buildings) {
       if (!bl.alive || !bl.done) continue;
       if (bl.type !== BT.Tower && bl.type !== BT.Keep) continue;

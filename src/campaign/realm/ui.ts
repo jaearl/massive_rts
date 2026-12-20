@@ -1,4 +1,6 @@
 // Everything in HTML around the map and the battlefield: clock, panels, labels, alerts, battle list, realm inset, help.
+import { GEAR_NAMES, Gear } from '../../core/siege';
+import { GEAR_DAYS } from './town';
 import { mood } from '../../core/morale';
 import { BT, UNIT_ICONS, UNIT_NAMES } from '../../core/config';
 import { el } from '../../ui/hud';
@@ -12,6 +14,12 @@ const num = (n: number) => Math.round(n).toLocaleString('en');
 const cls = (f: number) => (f === BLUE ? 'blue' : f === RED ? 'redf' : 'grey');
 const setText = (e: HTMLElement, s: string) => { if (e.textContent !== s) e.textContent = s; };
 const setHtml = (e: HTMLElement & { _h?: string }, s: string) => { if (e._h !== s) { e._h = s; e.innerHTML = s; } };
+
+const GEAR_TIPS: Record<number, [string, string]> = {
+  [Gear.Ladders]: ['one battalion', 'Six ladders for one battalion of foot. Quick to make and quick to bring up, but a hard climb against men on the wall'],
+  [Gear.Ram]: ['for a gate', 'A roofed battering ram: breaks a gate in under a minute and shields its crew from arrows'],
+  [Gear.Tower]: ['best way over', 'Slow to build and slow to move. Men cross from it onto the wall on equal terms'],
+};
 
 export class RealmUI {
   readonly bottom: HTMLElement;
@@ -81,8 +89,8 @@ export class RealmUI {
       <p>You are <b class="blue">House Merrow</b>. Take <b class="redf">Korvath</b>, the seat of House Tarrock in the north-east, before they take Merrowgate. Towns pay gold, grow, and build by themselves: houses, workshops, a church, towers and at last walls. The more people, the more there is.</p>
       <p><b>Armies raise themselves.</b> Towns train battalions as long as there is gold. Click a town of yours to choose its priority (development or troops) and which kinds it trains. Bigger towns support more battalions. They join an army resting in town, form a new one, or march out to one in the field.</p>
       <p>Two armies are ready. <b>Send one to Fernby or Oxenholt</b> and your first battle is half a minute away.</p>${P.tips.map((t) => `<p>${t}</p>`).join('')}</div>
-      <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it; <kbd>X</kbd> splits it</li><li>With one of your towns selected, <b>right-click</b> to set where its new troops gather</li><li><b>Scroll in</b> on a battle, a town or an army (or <b>double-click</b> it) to go down to it; scroll out to come back (<kbd>M</kbd>)</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>Space</kbd> pause</li></ul>
-      <h2>In battle (<kbd>P</kbd> pauses)</h2><ul><li><b>Right-click</b> to march, <b>right-click an enemy</b> to attack, twice to <b>run</b>; <b>right-drag</b> to draw the line</li><li><b>Click</b> or <b>drag a box</b> to select, <kbd>Ctrl</kbd> adds, double-click = all of a kind, <kbd>Ctrl+A</kbd> = all, <kbd>Ctrl+1</kbd>…<kbd>9</kbd> groups</li><li><kbd>Alt</kbd>+right-drag moves a formation as it stands; hold <kbd>Space</kbd> to see all placements</li><li><kbd>⌫</kbd> halt, <kbd>R</kbd> run, <kbd>G</kbd> guard, <kbd>F</kbd> fire at will, <kbd>L</kbd> loose, <kbd>K</kbd> skirmish; <b>middle-drag</b> turns and tilts the view</li><li><b>Morale</b> is the thin bar on each card. Losses, enemies in the flank or back, cavalry charges and friends running wear it down; at nothing a battalion breaks and runs (⚑). Left alone it rallies and is yours again. A beaten army does the same on the map</li><li>Orders can be given while paused. Gates fall to any foot, walls only to catapults</li></ul></div></div>`;
+      <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it; <kbd>X</kbd> splits it</li><li>With one of your towns selected, <b>right-click</b> to set where its new troops gather</li><li><b>Scroll in</b> on a battle, a town or an army (or <b>double-click</b> it) to go down to it; scroll out to come back (<kbd>M</kbd>)</li><li>A <b>walled town</b> is besieged first: your army camps around it and builds ladders, rams and towers until you press Assault. What was wrecked is rebuilt afterwards, and you can watch</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>Space</kbd> pause</li></ul>
+      <h2>In battle (<kbd>P</kbd> pauses)</h2><ul><li><b>Right-click</b> to march, <b>right-click an enemy</b> to attack, twice to <b>run</b>; <b>right-drag</b> to draw the line</li><li><b>Click</b> or <b>drag a box</b> to select, <kbd>Ctrl</kbd> adds, double-click = all of a kind, <kbd>Ctrl+A</kbd> = all, <kbd>Ctrl+1</kbd>…<kbd>9</kbd> groups</li><li><kbd>Alt</kbd>+right-drag moves a formation as it stands; hold <kbd>Space</kbd> to see all placements</li><li><kbd>⌫</kbd> halt, <kbd>R</kbd> run, <kbd>G</kbd> guard, <kbd>F</kbd> fire at will, <kbd>L</kbd> loose, <kbd>K</kbd> skirmish; <b>middle-drag</b> turns and tilts the view</li><li><b>Morale</b> is the thin bar on each card. Losses, enemies in the flank or back, cavalry charges and friends running wear it down; at nothing a battalion breaks and runs (⚑). Left alone it rallies and is yours again. A beaten army does the same on the map</li><li>Orders can be given while paused. Any foot can hack down a gate, a <b>ram</b> is far quicker; only catapults bring down walls</li><li><b>On the walls:</b> right-click your own wall (or <kbd>U</kbd>) to send foot and archers up: they shoot further and are hard to hit. Right-click an enemy wall with <b>ladders</b> or a <b>siege tower</b> to go over it, a house to burn it</li></ul></div></div>`;
     this.startBtn = el('button', 'go', box, 'Mustering the armies…') as HTMLButtonElement;
     this.startBtn.disabled = true;
     this.startBtn.onclick = () => this.closeHelp();
@@ -150,6 +158,7 @@ export class RealmUI {
     this.bmsg = el('div', 'bmsg', b);
     const ours = s.visit && s.town?.owner === BLUE ? s.town : null;
     if (ours) this.choices(el('div', 'choices', b), ours);
+    if (s.visit && s.town?.siege?.by === BLUE) this.siegeBox(el('div', 'siege', b), s.town);
     const btn = el('div', 'bbtn', b);
     if (ours) el('button', '', btn, 'Watch the training').onclick = () => a.lookAtYard();
     this.cap = el('button', '', btn);
@@ -182,6 +191,7 @@ export class RealmUI {
       m.onclick = () => { const b = this.partner(o); if (b && c.merge(o, b)) { this.fill(); this.hint(`${b.name}'s men join ${o.name}.`); } };
       el('button', 'cut', r, 'Split <kbd>X</kbd>').onclick = () => this.startSplit(o);
       el('button', '', r, 'Go down to them <kbd>Enter</kbd>').onclick = () => a.enter(o);
+      if (o.siege >= 0 && c.towns[o.siege].siege) this.siegeBox(el('div', 'siege', p), c.towns[o.siege]);
       if (this.cut?.army === o) this.splitter(el('div', 'split', p), o, this.cut.n); else this.cut = null;
     } else {
       el('div', `pname ${cls(o.owner)}`, p, o.name);
@@ -189,10 +199,42 @@ export class RealmUI {
       el('div', 'comp', p);
       if (o.owner === BLUE) this.choices(el('div', 'choices', p), o);
       el('div', 'works', p);
-      if (o.owner !== BLUE) el('div', 'muted small', p, 'Select an army, then right-click the town to attack it.');
+      if (o.siege?.by === BLUE) this.siegeBox(el('div', 'siege', p), o);
+      else if (o.owner !== BLUE) el('div', 'muted small', p, 'Select an army, then right-click the town to attack it.');
       el('button', '', el('div', 'prow', p), 'Visit the town <kbd>Enter</kbd>').onclick = () => a.enter(o);
     }
     this.fill();
+  }
+
+  /** The siege works: what is done, what is being made, what else to make, and the word to go. */
+  private siegeBox(box: HTMLElement, t: Town) {
+    const c = this.app.campaign;
+    el('div', 'chead', box, `The siege of ${t.name}`);
+    el('div', 'shave', box);
+    const bar = el('div', 'works', box); el('div', 'sbar', bar);
+    const r = el('div', 'smake', box);
+    for (const g of [Gear.Ladders, Gear.Ram, Gear.Tower]) {
+      const b = el('button', '', r, `+ ${GEAR_NAMES[g]}<em>${GEAR_TIPS[g][0]}</em>`);
+      b.title = GEAR_TIPS[g][1]; b.onclick = () => { c.craft(t, g); b.blur(); this.showSiege(box, t); };
+    }
+    const q = el('div', 'prow', box);
+    el('button', 'go sgo', q, 'Assault now').onclick = () => { if (c.assault(t)) this.selection(); else this.hint('The army is not free to attack right now.'); };
+    el('button', '', q, 'Cancel the rest').onclick = () => { if (t.siege) { t.siege.queue.length = 0; t.siege.work = 0; } this.showSiege(box, t); };
+    el('button', '', q, 'Lift the siege').onclick = () => { for (const a of c.besiegers(t)) c.halt(a); this.selection(); };
+    this.sieges.set(box, t);
+    this.showSiege(box, t);
+  }
+  private sieges = new Map<HTMLElement, Town>();
+  private showSiege(box: HTMLElement, t: Town) {
+    const s = t.siege, c = this.app.campaign;
+    if (!box.isConnected) { this.sieges.delete(box); return; }
+    if (!s) { this.sieges.delete(box); if (this.panel.contains(box)) this.selection(); else box.remove(); return; }
+    const men = c.besiegers(t).reduce((n, a) => n + a.men, 0), has = [1, 2, 3].filter((g) => s.gear[g]).map((g) => `${s.gear[g]} × ${GEAR_NAMES[g].toLowerCase()}`).join(', ');
+    setHtml(box.querySelector('.shave')!, `<b>Ready:</b> ${has || 'nothing yet'}<br><span class="muted">${num(men)} of ours around ${num(t.men + c.resting(t).reduce((n, a) => n + a.men, 0))} of theirs, day ${Math.floor(c.day - s.since) + 1}. Cut off, they go hungry after the second day.</span>`);
+    const days = (g: number) => GEAR_DAYS[g] / Math.min(2.5, Math.max(0.05, men / 1500)), next = s.queue.slice(1).map((g) => GEAR_NAMES[g].toLowerCase());
+    setHtml(box.querySelector('.sbar')!, s.queue.length ? `<span>Building ${GEAR_NAMES[s.queue[0]].toLowerCase()}</span><em>${((1 - s.work) * days(s.queue[0])).toFixed(1)} days</em><u style="width:${(s.work * 100).toFixed(0)}%"></u>` : '<span>The carpenters have nothing to do</span><em></em><u style="width:0"></u>');
+    box.querySelector('.sbar')!.setAttribute('title', next.length ? `Then: ${next.join(', ')}` : '');
+    (box.querySelector('.smake') as HTMLElement).dataset.next = next.length ? `then ${next.length} more` : '';
   }
 
   /** The army being divided, and how many battalions of each kind are to go. */
@@ -243,6 +285,9 @@ export class RealmUI {
   private busy(t: Town) {
     const out: [string, string, number][] = [], pc = (v: number) => `${Math.floor(v * 100)}%`;
     if (t.battle >= 0) return out;
+    const bad = t.broken;
+    if (bad) out.push([t.mending.some((k) => k[0] === 'p') ? 'Rebuilding the walls' : t.mending.some((k) => k[0] !== 'h') ? 'Repairing the town' : 'Rebuilding houses', `${bad} to go`, t.worst ? 1 - t.left / t.worst : 0]);
+    if (t.siege) return out;
     const w = t.project;
     if (w) out.push([`Building ${w.name}`, pc(t.works % 1), t.works % 1]);
     if (t.walling) out.push([t.wall > 0 || t.pop >= WALL_POP ? 'Building the walls' : 'Walls', pc(t.wall), t.wall]);
@@ -295,7 +340,7 @@ export class RealmUI {
       const w = t.lacks(ty); (b as HTMLElement).title = w ? `Needs ${w.name}, built at ${num(w.pop)} people` : `Click to switch ${UNIT_NAMES[ty].toLowerCase()} on or off here`;
     });
     const u = t.trainee;
-    setText(Q('.cwhy')!, t.battle >= 0 ? 'Under attack: no training.' : u ? `${num(u.count)} ${UNIT_NAMES[u.type].toLowerCase()} on the yard, ready in ${((1 - t.drill) * t.drillDays).toFixed(1)} days.`
+    setText(Q('.cwhy')!, t.battle >= 0 ? 'Under attack: no training.' : t.siege ? 'Under siege: no training, no income, and food is running out.' : u ? `${num(u.count)} ${UNIT_NAMES[u.type].toLowerCase()} on the yard, ready in ${((1 - t.drill) * t.drillDays).toFixed(1)} days.`
       : t.raised >= t.support ? 'It cannot support any more battalions. More people, or fewer troops, make room.' : t.muster.length >= FORM ? 'Waiting: the troops here have no army to join yet.' : 'Waiting for gold.');
   }
 
@@ -315,7 +360,7 @@ export class RealmUI {
     if (o instanceof Army) {
       if (!o.alive) { a.selArmy = null; this.selection(); return; }
       const g = o.goal, to = !g ? '' : g.kind === 'town' ? c.towns[g.id].name : g.kind === 'army' ? c.army(g.id)?.name ?? '' : 'the field';
-      const st = o.state === 'march' ? `marching to ${to}, ${c.eta(o).toFixed(1)} days` : o.state === 'flee' ? `${o.orderly ? 'falling back' : 'routed, running'}${to ? ` to ${to}` : ''}` : c.beaten(o) ? 'running from the field' : o.state === 'battle' ? 'in battle' : c.townAt(o.x, o.z)?.owner === o.faction ? `resting at ${c.townAt(o.x, o.z)!.name}` : 'encamped';
+      const st = o.state === 'march' ? `marching to ${to}, ${c.eta(o).toFixed(1)} days` : o.state === 'flee' ? `${o.orderly ? 'falling back' : 'routed, running'}${to ? ` to ${to}` : ''}` : c.beaten(o) ? 'running from the field' : o.state === 'battle' ? 'in battle' : o.state === 'siege' ? `besieging ${c.towns[o.siege].name}` : c.townAt(o.x, o.z)?.owner === o.faction ? `resting at ${c.townAt(o.x, o.z)!.name}` : 'encamped';
       setText(Q('.pline')!, o.state === 'battle' && c.site(o.battle) ? `${num(c.site(o.battle)!.battle.menOfForce(c.site(o.battle)!.armies[0].includes(o.id) ? 0 : 1, o.id))} of ${num(o.men)} men still with the army · ${st}` : `${num(o.men)} men in ${o.units.length} of ${MAX_BATS} battalions · ${st}`);
       const H = Q('.heart');
       if (H) {
@@ -333,7 +378,7 @@ export class RealmUI {
       Q('.cut')?.classList.toggle('hidden', !!c.blocker(o) || o.units.length < 2);
       Q('.merge')?.classList.toggle('hidden', !this.partner(o));
     } else {
-      setText(Q('.pline')!, `${o.stageName}. ${o.def.about}. ${o.owner === NEUTRAL ? 'Answers to nobody' : FACTION_NAMES[o.owner]}. ${num(o.pop)} people, ${o.growth * 7 >= 1 ? `${num(o.growth * 7)} more a week` : 'no longer growing'}. ${o.income.toFixed(0)} gold a day, ${o.towers} towers${o.walls ? ' and walls' : ''}. ${num(o.men)} men${o.muster.length ? `, ${o.muster.length} battalions ready to march` : ''}.`);
+      setText(Q('.pline')!, `${o.stageName}. ${o.def.about}. ${o.owner === NEUTRAL ? 'Answers to nobody' : FACTION_NAMES[o.owner]}. ${num(o.pop)} people, ${o.growth * 7 >= 1 ? `${num(o.growth * 7)} more a week` : o.siege ? 'cut off by a siege' : 'no longer growing'}. ${o.income.toFixed(0)} gold a day, ${o.towers} towers${o.fort ? ' and walls' : o.walls ? ' and breached walls' : ''}. ${num(o.men)} men${o.muster.length ? `, ${o.muster.length} battalions ready to march` : ''}.`);
       setHtml(Q('.works')!, this.busy(o).map(([a1, b1, f]) => `<div><span>${a1}</span><em>${b1}</em><u style="width:${(f * 100).toFixed(0)}%"></u></div>`).join(''));
     }
   }
@@ -366,6 +411,7 @@ export class RealmUI {
     this.pause.classList.toggle('active', a.paused);
     this.fill();
     for (const [e, t] of this.town2) this.showChoices(e, t);
+    for (const [e, t] of this.sieges) this.showSiege(e, t);
     this.battles();
     if (a.mode === 'battle') { this.battleNow(); this.drawInset(); }
     setText(this.dbg, location.search.includes('perf') ? `sim ${a.perf.sim.toFixed(1)} ms · frame ${a.perf.frame.toFixed(1)} ms · worst ${a.perf.worstFrame.toFixed(0)}` : '');
@@ -396,6 +442,8 @@ export class RealmUI {
     const r = s.battle.sim.ring;
     if (!r || r.open) return '';
     if (r.breaches > r.gaps) return 'The walls are breached';
+    if (r.forced.some((f) => f)) return 'A gate stands open';
+    if (s.battle.sim.batList.some((b) => b.aloft && b.team !== r.team)) return 'There is fighting on the walls';
     if (r.gaps) return 'The walls are not finished: there are ways in';
     const worst = Math.min(...s.battle.sim.buildings.filter((q) => q.type >= BT.Wall).map((q) => q.hp / q.maxHp));
     return worst < 0.995 ? `The defences hold: ${Math.round(worst * 100)}%` : '';
@@ -435,7 +483,7 @@ export class RealmUI {
       const e = this.townL[i];
       const k = `tl ${cls(t.owner)} ${t.def.kind}${a.selTown === t ? ' sel' : ''}${a.over === t ? ' over' : ''}`;
       if (e.className !== k) e.className = k;
-      setText(e.lastElementChild as HTMLElement, `${num(t.pop)} people · ${num(t.men)} men`);
+      setText(e.lastElementChild as HTMLElement, `${num(t.pop)} people · ${num(t.men)} men${t.siege ? ' · besieged' : t.broken ? ' · repairing' : ''}`);
       this.place(e, t.x, M.h(t.x, t.z), t.z + 9 * (0.75 + S * 0.42));
     });
     const seen = new Set<number>();

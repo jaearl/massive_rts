@@ -4,7 +4,9 @@
 import { BT, HALF, RUN, TICK, UNIT_STATS, UT } from './config';
 import { SpatialGrid } from './grid';
 import { Piles } from './piles';
+import { Gear, LADDERS, LADDER_GAP } from './siege';
 import type { Battalion, Sim, SimEvent } from './sim';
+import { WallRing, wrapAngle } from './walls';
 
 /** What killed a man: a blow in melee, an arrow, a catapult stone, or being ridden down by charging cavalry. */
 export enum Cause { Blow = 0, Arrow, Stone, Charge }
@@ -16,8 +18,12 @@ export interface DeathEvent {
   cause: Cause;
   /** Unit vector: the way the blow pushed him. */
   hx: number; hz: number;
+  /** He fell from this high up (m), standing this far from where he comes down. */
+  h: number; ox: number; oz: number;
 }
 
+/** Ways up a wall: the stairs inside, a ladder, a siege tower. */
+const STAIRS = 0, LADDER = 1, TOWER = 2;
 const MAXP = 6000;
 
 interface Vis { ax: number; az: number; ang: number; crowded: boolean; settled: boolean; n: number; width: number; sp: number; /** Seconds in melee so far. */ contact: number; /** 0 in ranks, 1 a running crowd. */ rabble: number; }
@@ -83,6 +89,8 @@ export class Soldiers {
   piles = new Piles();
   /** How high each man stands on the dead (m), and how much he leans into the climb. */
   lift: Float32Array; lean: Float32Array;
+  /** On the way up a wall: 0 on the ground, 1 on the wall walk; and by which way (kind, angle, sideways). */
+  rise: Float32Array; private viaK: Uint8Array; private viaA: Float32Array; private viaL: Float32Array;
   /** Where catapult stones landed since the renderer last looked (cosmetic). */
   impacts: number[] = [];
 
@@ -100,6 +108,7 @@ export class Soldiers {
     this.max = m;
     this.alive = new Uint8Array(m); this.team = new Uint8Array(m); this.type = new Uint8Array(m); this.moving = new Uint8Array(m);
     this.bat = new Int32Array(m); this.slot = new Int32Array(m); this.cellIdx = new Int32Array(m);
+    this.rise = new Float32Array(m); this.viaK = new Uint8Array(m); this.viaA = new Float32Array(m); this.viaL = new Float32Array(m);
     this.lift = new Float32Array(m); this.lean = new Float32Array(m);
     this.x = new Float32Array(m); this.z = new Float32Array(m); this.px = new Float32Array(m); this.pz = new Float32Array(m);
     this.face = new Float32Array(m); this.rad = new Float32Array(m);
@@ -154,7 +163,7 @@ export class Soldiers {
     this.x[i] = this.px[i] = x + (this.rnd() - 0.5) * 3;
     this.z[i] = this.pz[i] = z + (this.rnd() - 0.5) * 3;
     this.face[i] = Math.atan2(b.dx, b.dz);
-    this.vx[i] = 0; this.vz[i] = 0; this.lift[i] = 0; this.lean[i] = 0;
+    this.vx[i] = 0; this.vz[i] = 0; this.lift[i] = 0; this.lean[i] = 0; this.rise[i] = 0;
     this.rad[i] = UNIT_STATS[b.type].radius;
     this.slot[i] = list.length;
     list.push(i);
@@ -170,7 +179,14 @@ export class Soldiers {
     this.count--;
     if (corpse && this.deaths.length < 800) {
       if (!hx && !hz) { hx = -Math.sin(this.face[i]); hz = -Math.cos(this.face[i]); }
-      this.deaths.push({ x: this.x[i], z: this.z[i], team: this.team[i], type: this.type[i], i, bat: this.bat[i], face: this.face[i], vx: this.vx[i], vz: this.vz[i], cause, hx, hz });
+      let x = this.x[i], z = this.z[i], h = 0;
+      const r = this.sim.ring;
+      if (r && this.rise[i] > 0.15 && this.lift[i] > 1) {
+        // off the wall, to one side or the other
+        const a = r.angle(x, z), q = r.point(a, r.poly(a) + (this.viaK[i] !== STAIRS && this.rise[i] < 1 || this.rnd() < 0.6 ? 2.6 + this.rnd() * 1.8 : -2.4 - this.rnd() * 1.6));
+        h = this.lift[i]; x = q.x; z = q.z;
+      }
+      this.deaths.push({ x, z, h, ox: this.x[i] - x, oz: this.z[i] - z, team: this.team[i], type: this.type[i], i, bat: this.bat[i], face: this.face[i], vx: this.vx[i], vz: this.vz[i], cause, hx, hz });
     }
   }
 
@@ -276,16 +292,16 @@ export class Soldiers {
     const list = this.lists.get(ref);
     if (list && list.length) {
       const i = list[(this.rnd() * list.length) | 0];
-      return { x: this.x[i], z: this.z[i], y: 1.4 };
+      return { x: this.x[i], z: this.z[i], y: 1.4 + (this.rise[i] > 0 ? this.lift[i] : 0) };
     }
     const b = sim.bats[ref];
     return b ? { x: b.cx, z: b.cz, y: 1.4 } : null;
   }
 
-  private volley(from: number, to: number, n: number, stone: boolean, t: number, at?: { x: number; z: number }) {
+  private volley(from: number, to: number, n: number, stone: boolean, t: number, at?: { x: number; z: number; r?: number }) {
     const shots = stone ? Math.min(n, 8) : Math.min(n, 28);
     for (let k = 0; k < shots; k++) {
-      const s = this.pointOf(from, true), e = at ? { x: at.x + (this.rnd() - 0.5) * 22, z: at.z + (this.rnd() - 0.5) * 22, y: 0 } : this.pointOf(to, false);
+      const s = this.pointOf(from, true), e = at ? { x: at.x + (this.rnd() - 0.5) * (at.r ?? 22), z: at.z + (this.rnd() - 0.5) * (at.r ?? 22), y: at.r ? 2.4 : 0 } : this.pointOf(to, false);
       if (!s || !e) return;
       let p: number;
       if (this.pFree.length) p = this.pFree.pop()!;
@@ -299,7 +315,7 @@ export class Soldiers {
       this.pSx[p] = s.x; this.pSz[p] = s.z; this.pSy[p] = ter.height(s.x, s.z) + s.y;
       const sc = stone ? 1.5 : 0.8;
       this.pEx[p] = e.x + (this.rnd() - 0.5) * sc; this.pEz[p] = e.z + (this.rnd() - 0.5) * sc;
-      this.pEy[p] = ter.height(this.pEx[p], this.pEz[p]) + 0.5;
+      this.pEy[p] = ter.height(this.pEx[p], this.pEz[p]) + (e.y > 1.5 ? e.y - 0.6 : 0.5);
       this.pArc[p] = dist * (stone ? 0.35 : 0.18);
       this.pKind[p] = stone ? 1 : 0;
     }
@@ -384,7 +400,8 @@ export class Soldiers {
     const kVel = Math.min(1, dt * 10), kFace = 1 - Math.exp(-dt * 6);
     for (const { b, v } of frames) {
       const list = this.lists.get(b.id)!;
-      if (v.settled && !v.crowded) {
+      const high = !!sim.ring && (b.aloft || b.climb > 0);
+      if (v.settled && !v.crowded && !high) {
         for (const i of list) { this.px[i] = X[i]; this.pz[i] = Z[i]; mask[i] = 0; }
         if (heaps) for (const i of list) { this.lift[i] += (heaps.height(X[i], Z[i]) * 0.9 - this.lift[i]) * kLift; this.lean[i] *= 1 - kLift; }
         continue;
@@ -413,6 +430,8 @@ export class Soldiers {
         const i = list[k];
         this.px[i] = X[i]; this.pz[i] = Z[i];
         mask[i] = crowded;
+        if ((high || this.rise[i] > 0) && this.scale(b, e, i, k, n, spd, dt)) { mask[i] = 0; maxErr = 1; continue; }
+        if (!heaps && this.lift[i] > 0) { this.lift[i] *= 1 - kLift; if (this.lift[i] < 0.02) this.lift[i] = 0; else maxErr = 1; }
         const row = (k / w) | 0;
         const col = k - row * w;
         const rowCount = row === rows - 1 ? n - row * w : w;
@@ -474,6 +493,93 @@ export class Soldiers {
       if (!e && !target && maxErr < 0.06 && maxV < 0.05 && maxTurn < 0.03) v.settled = true;
     }
     this.separate(frames);
+  }
+
+  // ------------------------------------------------------------------ up and down the walls
+
+  /** A place on the way up, `p` from 0 (foot) to 1 (wall walk), and how high that is. */
+  private way(r: WallRing, kind: number, a: number, l: number, p: number, i: number) {
+    const own = ((i * 0.618) % 1) - 0.5; // not everybody in the same footprints
+    if (kind === STAIRS) return { ...r.point(a, r.r - 2.35 + own * 0.7, l + 7.4 * (1 - p)), h: 6.15 * p };
+    if (kind === LADDER) return p < 0.86 ? { ...r.point(a, r.r + 3.1 - 1.7 * (p / 0.86), l), h: 6.9 * (p / 0.86) } : { ...r.point(a, r.r + 1.4 - 0.9 * ((p - 0.86) / 0.14), l), h: 6.9 - 0.75 * ((p - 0.86) / 0.14) };
+    return p < 0.75 ? { ...r.point(a, r.r + 6 - 3 * (p / 0.75), own * 2.4), h: 7.7 * (p / 0.75) } : { ...r.point(a, r.r + 3 - 2.6 * ((p - 0.75) / 0.25), own * 2.4), h: 7.7 - 1.5 * ((p - 0.75) / 0.25) };
+  }
+  /** How this man gets up from where he stands, or down to where his battalion is going. */
+  private choose(r: WallRing, b: Battalion, i: number, a: number, inside: boolean) {
+    if (inside) { this.viaK[i] = STAIRS; this.viaA[i] = r.angleOf(r.stairs(a)); this.viaL[i] = -3; return; }
+    let d = b.dock, best = Infinity;
+    if (!d) for (const q of r.docks) if (q.team === b.team) { const v = Math.abs(wrapAngle(q.a - a)); if (v < best) { best = v; d = q; } }
+    this.viaK[i] = d?.kind === Gear.Tower ? TOWER : LADDER;
+    this.viaA[i] = d ? d.a : a;
+    this.viaL[i] = d ? ((i % LADDERS) - (LADDERS - 1) / 2) * LADDER_GAP : 0;
+  }
+  private turn(i: number, fx: number, fz: number, dt: number) { this.face[i] = wrap(this.face[i] + wrap(Math.atan2(fx, fz) - this.face[i]) * (1 - Math.exp(-dt * 6))); }
+  private walk(i: number, gx: number, gz: number, s: number, dt: number) {
+    const ex = gx - this.x[i], ez = gz - this.z[i], d = Math.hypot(ex, ez), v = d > 0.02 ? Math.min(s, d * 2.5) / d : 0, k = Math.min(1, dt * 10);
+    this.vx[i] += (ex * v - this.vx[i]) * k; this.vz[i] += (ez * v - this.vz[i]) * k;
+    this.x[i] += this.vx[i] * dt; this.z[i] += this.vz[i] * dt;
+    this.moving[i] = Math.hypot(this.vx[i], this.vz[i]) > s * 0.2 ? 1 : 0;
+    return d;
+  }
+  /** One man of a battalion on (or on its way on or off) a wall. False: he is on the ground and stays there, like any other. */
+  private scale(b: Battalion, e: Battalion | undefined, i: number, k: number, n: number, spd: number, dt: number): boolean {
+    const r = this.sim.ring;
+    if (!r) { this.rise[i] = 0; return false; }
+    const want = (b.aloft || b.climb > 0) && (b.climb >= 1 || k < b.climb * n), p = this.rise[i];
+    if (!want && p === 0) return false;
+    const w = Math.max(1, Math.min(b.width, n)), w3 = b.aloft ? w : Math.max(1, Math.ceil(n / 3)), row = Math.min(2, (k / w3) | 0), inRow = Math.min(w3, n - row * w3);
+    const a = b.wa + (((k % w3) - (inRow - 1) / 2) * 1.15) / r.r;
+    if (p === 0) {
+      this.choose(r, b, i, b.dock && !b.aloft ? b.dock.a : a, r.inside(this.x[i], this.z[i]));
+      const f = this.way(r, this.viaK[i], this.viaA[i], this.viaL[i], 0, i), d = this.walk(i, f.x, f.z, spd * 1.5, dt);
+      this.lift[i] *= 0.8;
+      this.turn(i, f.x - this.x[i], f.z - this.z[i], dt);
+      if (d < 1.1) this.rise[i] = 0.002;
+      return true;
+    }
+    if (p < 1) {
+      // held up at the head of the ladders: one below the other
+      const held = want && !b.aloft && b.melee >= 0 && this.viaK[i] !== STAIRS ? Math.max(0.1, 0.84 - ((k / LADDERS) | 0) * 0.2) : 1;
+      const q = want ? Math.min(Math.max(p, held), p + dt * 0.24) : p - dt * (b.broken ? 0.5 : 0.27);
+      this.rise[i] = Math.max(0, q);
+      const t = this.way(r, this.viaK[i], this.viaA[i], this.viaL[i], Math.max(0, q), i), kk = 1 - Math.exp(-dt * 9), ox = this.x[i], oz = this.z[i];
+      this.x[i] += (t.x - ox) * kk; this.z[i] += (t.z - oz) * kk; this.lift[i] += (t.h - this.lift[i]) * kk;
+      this.vx[i] = this.vz[i] = 0; this.moving[i] = q !== p ? 1 : 0;
+      const o = r.point(this.viaA[i], 0), stair = this.viaK[i] === STAIRS;
+      if (stair) this.turn(i, this.x[i] - ox, this.z[i] - oz, dt); else this.turn(i, o.x - this.x[i], o.z - this.z[i], dt);
+      this.lean[i] = stair ? 0.1 : this.viaK[i] === LADDER ? 0.22 : 0;
+      if (q >= 1) { this.rise[i] = 1; this.lean[i] = 0; }
+      if (q <= 0) this.lean[i] = 0;
+      return true;
+    }
+    // up there
+    const at = r.angle(this.x[i], this.z[i]);
+    if (!r.parts[r.index(at)].alive) { this.rise[i] = 0; return false; } // it gives way under him
+    let ga = a, rad = 0.55 - row * 0.72;
+    if (!want) {
+      const own = b.team === r.team, inside = own || (b.aloft ? r.inside(b.ox, b.oz) : r.inside(b.ax, b.az));
+      this.choose(r, b, i, at, inside);
+      const t = this.way(r, this.viaK[i], this.viaA[i], this.viaL[i], 1, i);
+      if (Math.hypot(t.x - this.x[i], t.z - this.z[i]) < 1.6) { this.rise[i] = 0.995; return true; }
+      ga = r.angle(t.x, t.z); rad = -0.9;
+    }
+    const d = wrapAngle(ga - at), na = at + Math.sign(d) * Math.min(Math.abs(d), 0.07), t = r.point(na, r.poly(na) + rad), gap = this.walk(i, t.x, t.z, spd * 1.35, dt);
+    const ca = r.angle(this.x[i], this.z[i]), cr = Math.hypot(this.x[i] - r.x, this.z[i] - r.z), po = r.poly(ca), ok = Math.max(po - 1.2, Math.min(po + 0.75, cr));
+    if (ok !== cr) { const q = r.point(ca, ok), kk = 1 - Math.exp(-dt * 8); this.x[i] += (q.x - this.x[i]) * kk; this.z[i] += (q.z - this.z[i]) * kk; }
+    this.lift[i] += (r.heightAt(ca) - this.lift[i]) * (1 - Math.exp(-dt * 5));
+    if (gap > 1) this.turn(i, this.vx[i], this.vz[i], dt);
+    else if (e?.aloft) this.turn(i, e.cx - b.cx, e.cz - b.cz, dt);
+    else this.turn(i, this.x[i] - r.x, this.z[i] - r.z, dt);
+    return true;
+  }
+  /** Everybody straight into his place on the wall walk. */
+  seatWall(b: Battalion, list: number[]) {
+    const r = this.sim.ring!, n = list.length, w = Math.max(1, Math.min(b.width, n));
+    list.forEach((i, k) => {
+      const row = Math.min(2, (k / w) | 0), inRow = Math.min(w, n - row * w), a = b.wa + (((k % w) - (inRow - 1) / 2) * 1.15) / r.r, q = r.point(a, r.poly(a) + 0.55 - row * 0.72);
+      this.x[i] = this.px[i] = q.x; this.z[i] = this.pz[i] = q.z; this.rise[i] = 1; this.lift[i] = r.heightAt(a); this.vx[i] = this.vz[i] = 0; this.moving[i] = 0;
+      this.face[i] = Math.atan2(q.x - r.x, q.z - r.z);
+    });
   }
 
   /** Re-sort soldiers into slots when the formation turns or changes width, so they cross paths least. */
@@ -558,7 +664,7 @@ export class Soldiers {
           const dx = X[j] - bl.x, dz = Z[j] - bl.z;
           const r = Rb + R[j];
           const dd = dx * dx + dz * dz;
-          if (dd < r * r && dd > 1e-8) { const dist = Math.sqrt(dd); X[j] = bl.x + (dx / dist) * r; Z[j] = bl.z + (dz / dist) * r; }
+          if (dd < r * r && dd > 1e-8 && !this.rise[j]) { const dist = Math.sqrt(dd); X[j] = bl.x + (dx / dist) * r; Z[j] = bl.z + (dz / dist) * r; }
         }
       }
     }

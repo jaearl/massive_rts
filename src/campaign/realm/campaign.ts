@@ -1,12 +1,13 @@
 // The living campaign: towns, armies on the march, money, sieges and the battles they cause. Headless and continuous:
 // update(days, battleSeconds) takes any small step, so each prototype decides how fast time runs.
-import { BT, UNIT_STATS } from '../../core/config';
+import { UNIT_STATS } from '../../core/config';
 import { rng } from '../../core/terrain';
 import { BAT_SIZE, Battle, Camp, DRILL, Force, GARRISON, MUSTER, Unit, rankFor, townOn } from './battle';
 import { fieldTerrainSlowly } from './field';
 import { BLUE, CAPITAL, FACTION_NAMES, NEUTRAL, P2, RED, ROAD_LINES, Realm, TOWNS, TownDef } from './map';
 import { Strategist } from './strategy';
-import { FORM, Town, WAIT, newUnit, powerOf } from './town';
+import { Gear } from '../../core/siege';
+import { FORM, GEAR_DAYS, Siege, Town, WAIT, newUnit, powerOf } from './town';
 export { Town };
 
 /** Map units an army covers in a day on open ground (roads are ~1.6x). */
@@ -27,7 +28,9 @@ export interface Goal { kind: 'point' | 'town' | 'army'; id: number; x: number; 
 export class Army {
   units: Unit[] = [];
   fx = 1; fz = 0;
-  state: 'idle' | 'march' | 'battle' | 'flee' = 'idle';
+  state: 'idle' | 'march' | 'battle' | 'flee' | 'siege' = 'idle';
+  /** The town it lies around (-1: none). */
+  siege = -1;
   path: P2[] = [];
   leg = 0;
   goal: Goal | null = null;
@@ -60,7 +63,8 @@ export class Army {
   get full() { let n = 0; for (const u of this.units) n += BAT_SIZE[u.type]; return n; }
 }
 export interface CampaignEvent {
-  kind: 'rally' | 'battle' | 'result' | 'capture' | 'threat' | 'info' | 'reinforce' | 'victory' | 'muster';
+  kind: 'rally' | 'battle' | 'result' | 'capture' | 'threat' | 'info' | 'reinforce' | 'victory' | 'muster' | 'siege';
+  town?: number;
   text: string; x: number; z: number;
   /** Worth slowing down for. */
   big: boolean;
@@ -183,6 +187,8 @@ export class Campaign {
       return `${a.name} will see to it as soon as the men have rallied${a.state === 'flee' ? `, in ${a.gather.toFixed(1)} days` : ''}.`;
     }
     if (this.blocker(a)) return null;
+    if (a.siege >= 0 && kind === 'town' && id === a.siege) return `${a.name} already lies around ${this.towns[id].name}. Build what you need, then assault.`;
+    this.leaveSiege(a);
     if (a.recruits >= 0) this.commission(a);
     const note = this.route(a, { kind, id, x, z });
     if (note === false) return 'There is no way there';
@@ -191,7 +197,67 @@ export class Campaign {
     return note;
   }
 
-  halt(a: Army) { if (this.blocker(a)) return; if (a.recruits >= 0) this.commission(a); a.joins = -1; a.state = 'idle'; a.goal = null; a.path = []; }
+  halt(a: Army) { if (this.blocker(a)) return; this.leaveSiege(a); if (a.recruits >= 0) this.commission(a); a.joins = -1; a.state = 'idle'; a.goal = null; a.path = []; }
+
+  // ------------------------------------------------------------------ sieges
+
+  /** Camp around a walled town (or join those who already do) and start on ladders. */
+  private besiege(a: Army, t: Town) {
+    a.state = 'siege'; a.siege = t.id; a.path = [];
+    let s = t.siege;
+    if (!s) {
+      s = t.siege = new Siege(a.faction, this.day);
+      s.queue = Array.from({ length: Math.min(4, Math.max(2, a.units.filter((u) => u.type <= 1).length)) }, () => Gear.Ladders);
+      if (a.faction === BLUE) this.say('siege', `${a.name} lays siege to ${t.name}. The men are making ladders`, t.x, t.z, { big: true, town: t.id, army: a.id });
+      else if (t.owner === BLUE) this.say('siege', `${a.name} of ${FACTION_NAMES[RED]} lays siege to ${t.name}! Nobody gets in or out`, t.x, t.z, { big: true, good: false, town: t.id });
+    }
+    if (!s.armies.includes(a.id)) s.armies.push(a.id);
+  }
+  leaveSiege(a: Army) {
+    if (a.siege < 0) return;
+    const t = this.towns[a.siege], s = t.siege;
+    a.siege = -1;
+    if (a.state === 'siege') a.state = 'idle';
+    if (!s) return;
+    s.armies = s.armies.filter((id) => id !== a.id);
+    if (s.armies.length) return;
+    t.siege = null;
+    if (t.owner === BLUE) this.say('siege', `The siege of ${t.name} is lifted`, t.x, t.z, { town: t.id });
+  }
+  besiegers(t: Town) { return (t.siege?.armies ?? []).map((id) => this.army(id)).filter((a): a is Army => !!a); }
+  /** Add something to what the besiegers build. */
+  craft(t: Town, g: Gear) { const s = t.siege; if (s && s.queue.length < 12) s.queue.push(g); }
+  /** Over the top, with whatever has been built. */
+  assault(t: Town) {
+    const l = this.besiegers(t).filter((a) => a.state === 'siege').sort((p, q) => q.power - p.power);
+    if (!t.siege || !l.length || t.battle >= 0) return false;
+    const gear = [...t.siege.gear], def = this.resting(t).sort((p, q) => q.power - p.power)[0] ?? null;
+    t.siege = null;
+    for (const a of l) { a.siege = -1; a.state = 'idle'; a.goal = null; }
+    this.startBattle(l[0], t, def, gear);
+    return true;
+  }
+  private sieges(d: number) {
+    for (const t of this.towns) {
+      const s = t.siege;
+      if (!s) continue;
+      const l = this.besiegers(t).filter((a) => a.state === 'siege');
+      if (!l.length) { if (!this.besiegers(t).length) t.siege = null; continue; }
+      if (s.by === t.owner) { for (const a of l) this.leaveSiege(a); continue; }
+      if (s.queue.length) {
+        s.work += (d * Math.min(2.5, l.reduce((n, a) => n + a.men, 0) / 1500)) / GEAR_DAYS[s.queue[0]];
+        if (s.work >= 1) {
+          s.gear[s.queue.shift()!]++; s.work = 0;
+          if (!s.queue.length && s.by === BLUE) this.say('siege', `Everything is ready before ${t.name}: assault when you like`, t.x, t.z, { big: true, town: t.id });
+        }
+      }
+      // hunger: nothing at first, then worse and worse
+      const thin = Math.max(0, Math.min(0.05, (this.day - s.since - 2) * 0.006)) * d;
+      for (const u of t.defenders) u.count = Math.max(6, u.count * (1 - thin));
+      for (const a of this.resting(t)) for (const u of a.units) u.count = Math.max(6, u.count * (1 - thin));
+      t.pop = Math.max(300, t.pop * (1 - thin * 0.4));
+    }
+  }
 
   /** Find a road; if a hostile town bars every way, it becomes the target. False = no way at all. */
   private route(a: Army, goal: Goal): string | null | false {
@@ -259,7 +325,7 @@ export class Campaign {
   /** Towns train battalions as fast as people and gold allow. They join the army resting there, or make up a new one. */
   private train(t: Town, d: number) {
     const f = t.owner;
-    if (f === NEUTRAL || t.battle >= 0) return;
+    if (f === NEUTRAL || t.battle >= 0 || t.siege) return;
     if (t.rally) this.sendOut(t);
     const here = t.rally ? undefined : this.armies.find((a) => a.faction === f && a.state === 'idle' && a.units.length < MAX_BATS && Math.hypot(a.x - t.x, a.z - t.z) < 24);
     if (here) while (t.muster.length && here.units.length < MAX_BATS) here.units.push(t.muster.shift()!);
@@ -357,6 +423,7 @@ export class Campaign {
     const b = this.newArmy(a.faction, p.x, p.z);
     b.units = a.units.filter((u) => go.has(u)); a.units = a.units.filter((u) => !go.has(u));
     b.fx = a.fx; b.fz = a.fz; b.safeUntil = a.safeUntil;
+    if (a.state === 'siege') this.besiege(b, this.towns[a.siege]);
     return b;
   }
   /** Battalions with no army to wait for set out after the weakest one in the field. */
@@ -396,7 +463,7 @@ export class Campaign {
       if (a.repath > 1 || a.state === 'idle') this.follow(a, to);
     }
   }
-  private disband(a: Army) { a.alive = false; const k = this.armies.indexOf(a); if (k >= 0) this.armies.splice(k, 1); }
+  private disband(a: Army) { this.leaveSiege(a); a.alive = false; const k = this.armies.indexOf(a); if (k >= 0) this.armies.splice(k, 1); }
 
   // ------------------------------------------------------------------ time
 
@@ -432,6 +499,7 @@ export class Campaign {
     }
     for (const a of [...this.armies]) if (a.alive) this.moveArmy(a, d);
     this.columns(d);
+    this.sieges(d);
     this.meetings();
     for (const s of this.strategists) s?.update(d);
   }
@@ -459,10 +527,10 @@ export class Campaign {
     if (a.state === 'idle') {
       // rest in an own town: ranks fill up again
       const t = this.townAt(a.x, a.z);
-      if (t && t.owner === a.faction && t.battle < 0) for (const u of a.units) if (u.count < BAT_SIZE[u.type]) u.count = Math.min(BAT_SIZE[u.type], u.count + BAT_SIZE[u.type] * 0.05 * d);
+      if (t && t.owner === a.faction && t.battle < 0 && !t.siege) for (const u of a.units) if (u.count < BAT_SIZE[u.type]) u.count = Math.min(BAT_SIZE[u.type], u.count + BAT_SIZE[u.type] * 0.05 * d);
       return;
     }
-    if (a.state === 'battle') return;
+    if (a.state === 'battle' || a.state === 'siege') return;
     if (a.goal?.kind === 'army' && a.state === 'march') {
       const e = this.army(a.goal.id);
       if (!e) { this.halt(a); return; }
@@ -496,21 +564,29 @@ export class Campaign {
         if (side >= 0 && s.battle.canRelieve(side)) { this.join(s, a, side); break; }
       }
     }
+    /** Resting behind walls, with `e` outside them or on the way there: that takes a siege, not a battle. */
+    const safe = (a: Army, e: Army) => a.state === 'idle' && this.towns.some((t) => t.owner === a.faction && t.fort && Math.hypot(a.x - t.x, a.z - t.z) < 22 && (e.siege === t.id || (e.goal?.kind === 'town' && e.goal.id === t.id) || e.goal?.kind === 'army'));
     for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
       const a = list[i], b = list[j];
       if (a.faction === b.faction || a.state === 'battle' || b.state === 'battle' || a.state === 'flee' || b.state === 'flee') continue;
       if (a.safeUntil > this.day || b.safeUntil > this.day || Math.hypot(a.x - b.x, a.z - b.z) > MEET) continue;
+      if (safe(a, b) || safe(b, a)) {
+        // sent after an army that stands behind walls: then it is the town we want
+        for (const [e, q] of [[a, b], [b, a]]) if (e.goal?.kind === 'army' && e.goal.id === q.id && e.siege < 0) { const t = this.towns.find((v) => v.owner === q.faction && v.fort && Math.hypot(q.x - v.x, q.z - v.z) < 22)!; e.goal = { kind: 'town', id: t.id, x: t.x, z: t.z }; this.besiege(e, t); }
+        continue;
+      }
       // whoever was moving towards the other attacks
       const toB = a.state === 'march' ? (b.x - a.x) * a.fx + (b.z - a.z) * a.fz : -1, toA = b.state === 'march' ? (a.x - b.x) * b.fx + (a.z - b.z) * b.fz : -1;
       const [att, def] = toB >= toA ? [a, b] : [b, a];
-      const t = this.towns.find((q) => q.owner === def.faction && q.battle < 0 && Math.hypot(q.x - def.x, q.z - def.z) < 15);
+      const t = this.towns.find((q) => q.owner === def.faction && q.battle < 0 && !q.fort && Math.hypot(q.x - def.x, q.z - def.z) < 15);
       this.startBattle(att, t ?? null, def);
       return;
     }
     for (const a of list) {
-      if (a.state === 'battle' || a.state === 'flee' || a.goal?.kind !== 'town') continue;
+      if (a.state === 'battle' || a.state === 'flee' || a.state === 'siege' || a.goal?.kind !== 'town') continue;
       const t = this.towns[a.goal.id];
       if (t.owner === a.faction || t.battle >= 0 || Math.hypot(a.x - t.x, a.z - t.z) > 12) continue;
+      if (t.fort) { this.besiege(a, t); continue; }
       const def = list.find((b) => b.faction === t.owner && b.state !== 'battle' && b.state !== 'flee' && Math.hypot(b.x - t.x, b.z - t.z) < 22) ?? null;
       this.startBattle(a, t, def);
       return;
@@ -547,7 +623,7 @@ export class Campaign {
     return false;
   }
 
-  private startBattle(att: Army, town: Town | null, def: Army | null) {
+  private startBattle(att: Army, town: Town | null, def: Army | null, gear?: number[]) {
     if (!town && def && this.resume(att, def)) return;
     const x = town ? town.x : (att.x + def!.x) / 2, z = town ? town.z : (att.z + def!.z) / 2;
     const df = town ? town.owner : def!.faction;
@@ -562,7 +638,7 @@ export class Campaign {
     if (!forces[ds].length) forces[ds].push({ id: GARRISON, name: `${town!.name}'s watch`, units: [newUnit(0, 0.25)], from: back });
     const title = town ? `Assault on ${town.name}` : `Battle ${this.near(x, z)}`;
     const id = this.nextBattle++;
-    const battle = new Battle({ id, seed: 100 + Math.floor(this.random() * 1e6), place: this.realm.place(x, z), title, defender: ds, assault: !!town, built: town ?? undefined, plan: town?.id, forces });
+    const battle = new Battle({ id, seed: 100 + Math.floor(this.random() * 1e6), place: this.realm.place(x, z), title, defender: ds, assault: !!town, built: town ?? undefined, plan: town?.id, gear, forces });
     const s = new BattleSite(id, battle, x, z, town, factions, title);
     if (s.player && !this.strategists[BLUE]) s.hold = 10;
     this.battles.push(s);
@@ -582,6 +658,8 @@ export class Campaign {
 
   /** The ground around a town or an army at peace, with everybody who is there. */
   *visitSite(o: Town | Army): Generator<void, BattleSite> {
+    const t0 = o instanceof Town ? o : o.siege >= 0 ? this.towns[o.siege] : null;
+    if (t0?.siege) return yield* this.visitSiege(t0);
     const town = o instanceof Town ? o : null, owner = o instanceof Town ? o.owner : o.faction;
     const here = town ? this.resting(town) : [o as Army];
     const road = town ? this.roadFrom(town) : { x: o instanceof Army ? o.fx : 1, z: o instanceof Army ? o.fz : 0 };
@@ -595,6 +673,20 @@ export class Campaign {
     const s = new BattleSite(-1, battle, o.x, o.z, town, [owner, -9], title);
     s.armies[0] = here.map((a) => a.id);
     if (town) battle.encamp(this.camps(town), true);
+    return s;
+  }
+  /** A town under siege: its men on the walls, the besiegers' camp before them. */
+  private *visitSiege(t: Town): Generator<void, BattleSite> {
+    const out = this.besiegers(t), side = t.owner === RED || (t.owner === NEUTRAL && t.siege!.by === BLUE) ? 1 : 0, A = this.force(out[0], t.x, t.z), back = { x: -A.from.x, z: -A.from.z };
+    const forces: [Force[], Force[]] = [[], []];
+    forces[1 - side] = out.map((a, i) => (i ? { ...this.force(a, t.x, t.z), from: A.from } : A));
+    forces[side] = [{ id: GARRISON, name: `${t.name}'s garrison`, units: t.defenders.map((u) => ({ ...u, count: Math.round(u.count) })), from: back }, ...this.resting(t).map((a) => ({ ...this.force(a, t.x, t.z), from: back }))];
+    const seed = 5000 + t.id * 17, place = this.realm.place(t.x, t.z), terrain = yield* fieldTerrainSlowly({ seed, place, axis: A.from, town: townOn(A.from) });
+    yield;
+    const battle = new Battle({ id: -1, seed, place, terrain, built: t, plan: t.id, title: `Siege of ${t.name}`, defender: side, assault: true, visit: A.from, siege: true, forces });
+    const s = new BattleSite(-1, battle, t.x, t.z, t, side ? [t.siege!.by, t.owner] : [t.owner, t.siege!.by], `Siege of ${t.name}`);
+    s.armies[side] = this.resting(t).map((a) => a.id); s.armies[1 - side] = out.map((a) => a.id);
+    battle.camp(t.siege!, out.reduce((n, a) => n + a.men, 0));
     return s;
   }
   /** Armies camped at a town. */
@@ -631,7 +723,8 @@ export class Campaign {
       if (a.men < 120) {
         this.say('info', `${a.name}'s army is no more`, s.x, s.z, { good: a.faction !== BLUE });
         this.disband(a);
-      } else if (side !== win) { a.orderly = b.sides[side].orderly; flee.push(a); } else a.cheer(0.25);
+      } else if (side !== win) { a.orderly = b.sides[side].orderly; flee.push(a); } else { a.cheer(0.25); if (a.siege >= 0 && this.towns[a.siege].siege) { a.state = 'siege'; continue; } }
+      this.leaveSiege(a);
     }
     const won = wf === BLUE, my = s.sideOf(BLUE);
     if (my >= 0) {
@@ -640,18 +733,16 @@ export class Campaign {
       this.say('result', `${s.title}: ${won ? 'victory' : 'defeat'}. ${s.report.text}`, s.x, s.z, { good: won, big: true });
     }
     if (t) {
-      const r = b.sim.ring;
-      t.suffer(wf !== t.owner, r ? r.breaches - r.gaps : 0, b.burnt);
+      t.suffer(wf !== t.owner, b.wreckage());
     }
     if (t && wf !== t.owner) {
       // taken: the attackers leave a small guard
-      t.owner = wf; t.garrison = [newUnit(0, 0.4), newUnit(2, 0.4)]; t.muster = [];
+      t.owner = wf; t.siege = null; t.garrison = [newUnit(0, 0.4), newUnit(2, 0.4)]; t.muster = [];
       for (const q of this.towns) if (q.rally?.town === t.id && q.owner !== wf) {
         for (const a of this.armies) if (a.recruits === q.id && !this.blocker(a)) this.halt(a);
         q.rally = null;
         if (q.owner === BLUE) this.say('info', `${t.name} is lost: new troops from ${q.name} stay at home`, q.x, q.z, { good: false });
       }
-      t.towers = Math.min(t.towers, b.sim.buildings.filter((q) => q.alive && q.type === BT.Tower).length);
       this.say('capture', won ? `${t.name} is ours` : `${FACTION_NAMES[wf]} has taken ${t.name}`, t.x, t.z, { good: won, big: lf === BLUE });
       if (t.id === CAPITAL[1 - wf]) {
         this.winner = wf;
