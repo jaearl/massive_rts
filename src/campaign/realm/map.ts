@@ -134,7 +134,7 @@ export class Realm {
       h -= smooth(-26, 26, z - coast) * (h + 6);
       const rv = this.river[k];
       if (rv < 12) h = Math.min(h, Math.max(h * smooth(2, 12, rv), 0.8));
-      for (const l of LAKES) { const d = Math.hypot(x - l.x, (z - l.z) * 1.3); if (d < l.r + 10) h = h * smooth(l.r - 4, l.r + 10, d) - 1.5 * smooth(l.r, l.r - 6, d); }
+      for (const l of LAKES) { const d = Math.hypot(x - l.x, (z - l.z) * 1.3) + (fbm(x / 16, z / 16, 41, 2) - 0.5) * 12; if (d < l.r + 26) h = h * smooth(l.r - 3, l.r + 26, d) ** 1.6 - 1.5 * smooth(l.r, l.r - 6, d); } // a wandering shore, and banks that slope down to it
       let f = 0;
       for (const w of WOODS) f = Math.max(f, 1.25 - Math.hypot(x - w.x, z - w.z) / w.r);
       f = (f + (fbm(x / 22, z / 22, 23, 3) - 0.5) * 1.5) * smooth(1.5, 5, h) * smooth(34, 24, h) * smooth(3, 9, this.road[k]) * smooth(3, 8, rv);

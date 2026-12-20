@@ -42,7 +42,7 @@ const GROUND_FS = /* glsl */`
 #define RWF ${RW}.0
 #define RHF ${RH}.0
 varying vec3 vP;
-uniform sampler2D uA; uniform sampler2D uB; uniform sampler2D uId; uniform sampler2D uRoad; uniform sampler2D uRiver; uniform vec4 uOwner[16]; 
+uniform sampler2D uA; uniform sampler2D uB; uniform sampler2D uId; uniform sampler2D uRoad; uniform sampler2D uRiver; uniform vec4 uOwner[16]; uniform vec4 uTown[16];
 float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y); }
@@ -59,7 +59,13 @@ void main() {
   float n1 = fb(p * 0.035), n2 = fb(p * 0.16 + 3.0), n3 = fb(p * 0.9);
   // crags: broken ridges on the high ground
   float crag = smoothstep(12.0, 28.0, h);
-  if (crag > 0.0) { vec2 cp = p * 0.11 + n2; float r0 = abs(fb(cp) - 0.5), rx = abs(fb(cp + vec2(0.12, 0.0)) - 0.5), rz = abs(fb(cp + vec2(0.0, 0.12)) - 0.5); N = normalize(N + vec3(rx - r0, 0.0, rz - r0) * mix(6.0, 2.2, smoothstep(0.5, 2.2, px)) * crag); }
+  if (crag > 0.0) {
+    vec2 cp = p * 0.11 + n2; float r0 = abs(fb(cp) - 0.5), rx = abs(fb(cp + vec2(0.12, 0.0)) - 0.5), rz = abs(fb(cp + vec2(0.0, 0.12)) - 0.5);
+    N = normalize(N + vec3(rx - r0, 0.0, rz - r0) * mix(6.0, 2.2, smoothstep(0.5, 2.2, px)) * crag);
+    // from near: smaller faces and ledges as well
+    float near = smoothstep(1.4, 0.35, px);
+    if (near > 0.0) { vec2 cq = p * 0.47 + n2 * 2.0; float s0 = abs(fb(cq) - 0.5), sx = abs(fb(cq + vec2(0.1, 0.0)) - 0.5), sz = abs(fb(cq + vec2(0.0, 0.1)) - 0.5); N = normalize(N + vec3(sx - s0, 0.0, sz - s0) * 5.0 * crag * near); }
+  }
   float grain = noise(p * 3.4) * 0.6 + noise(p.yx * 7.1) * 0.4, fine = smoothstep(0.9, 0.15, px); // single tufts and grains, from near only
   // static grass over painted plaster: green on the low ground, straw patches, then earth, bare rock and snow
   vec3 c = mix(vec3(0.36, 0.45, 0.18), vec3(0.50, 0.56, 0.25), smoothstep(0.3, 0.7, n2));
@@ -67,10 +73,48 @@ void main() {
   c = mix(c, vec3(0.24, 0.31, 0.12), smoothstep(0.12, 0.7, a.g) * 0.75);
   c *= 0.9 + 0.2 * n3;
   c *= 1.0 + (grain - 0.5) * 0.6 * fine;
+  // wild flowers in the grass, from near
+  float bloom = step(0.93, hash(floor(p * 2.3))) * smoothstep(0.5, 0.15, px) * (1.0 - smoothstep(6.0, 14.0, h)) * smoothstep(0.45, 0.6, n1);
+  c = mix(c, hash(floor(p * 2.3) + 1.0) < 0.5 ? vec3(0.92, 0.86, 0.45) : vec3(0.92, 0.90, 0.86), bloom * 0.7);
+  // under the trees: dark moss and leaf litter
+  float wood = smoothstep(0.15, 0.6, a.g);
+  c = mix(c, mix(vec3(0.17, 0.22, 0.09), vec3(0.27, 0.24, 0.12), smoothstep(0.4, 0.7, n3)), wood * 0.55);
+  // round every town a patchwork of hedged fields, as far out as its people need
+  float farm = 0.0; vec3 fc = c;
+  for (int i = 0; i < 16; i++) {
+    vec4 t = uTown[i];
+    if (t.z <= 0.0) continue;
+    vec2 d = p - t.xy;
+    float r = length(d);
+    if (r > t.z * 1.15 || r < 4.0) continue;
+    float an = t.w * 1.3, co = cos(an), si = sin(an);
+    vec2 q = vec2(d.x * co - d.y * si, d.x * si + d.y * co) + (vec2(fb(p * 0.06 + t.w), fb(p * 0.06 + t.w + 5.0)) - 0.5) * 6.0;
+    // furlongs: columns of fields, each column's rows offset from its neighbours'
+    float colW = 7.0, col0 = floor(q.x / colW), rowH = 4.0 + 2.5 * hash(vec2(col0, t.w));
+    q.y += hash(vec2(col0 + 0.5, t.w)) * rowH;
+    vec2 sz = vec2(colW, rowH), cell = floor(q / sz), f = fract(q / sz);
+    // whole fields in or out, so the edge of the farmland is ragged, field by field
+    float rc = length((cell + 0.5) * sz);
+    if (rc > t.z * (0.7 + 0.35 * hash(cell + t.w * 3.0) + 0.25 * (fb(p * 0.05 + t.w) - 0.5)) || rc < 6.0) continue;
+    float k = 1.0;
+    if (k <= farm) continue;
+    float hs = hash(cell + t.w * 7.0);
+    vec3 col = hs < 0.28 ? vec3(0.74, 0.64, 0.33) : hs < 0.46 ? vec3(0.45, 0.34, 0.21) : hs < 0.7 ? vec3(0.42, 0.52, 0.21) : hs < 0.86 ? vec3(0.58, 0.58, 0.30) : vec3(0.35, 0.45, 0.18);
+    float along = hash(cell + 3.1) < 0.65 ? f.y * sz.y : f.x * sz.x;
+    col *= 0.9 + 0.14 * (0.5 + 0.5 * sin(along * 7.0)) * smoothstep(1.2, 0.3, px) + (hash(cell + 9.0) - 0.5) * 0.1;
+    float edge = min(min(f.x, 1.0 - f.x) * sz.x, min(f.y, 1.0 - f.y) * sz.y);
+    col = mix(col, vec3(0.19, 0.26, 0.10), (1.0 - smoothstep(0.22, 0.22 + max(0.25, px * 0.7), edge)) * 0.85); // hedges
+    farm = k; fc = col;
+  }
+  farm *= (1.0 - smoothstep(0.04, 0.14, a.g)) * (1.0 - smoothstep(13.0, 19.0, h + (n2 - 0.5) * 4.0)) * smoothstep(0.3, 0.9, h);
+  c = mix(c, fc, farm * 0.82);
   vec3 earth = vec3(0.50, 0.38, 0.23) * (0.8 + 0.4 * n3);
   c = mix(c, earth, smoothstep(0.35, 0.75, smoothstep(9.0, 22.0, h) + (n2 - 0.5) * 0.9));
-  vec3 rock = mix(vec3(0.43, 0.41, 0.38), vec3(0.68, 0.65, 0.59), smoothstep(0.35, 0.75, n3 * 0.6 + N.y * 0.35)); // dry-brushed
-  c = mix(c, rock, smoothstep(19.0, 32.0, h + n2 * 8.0));
+  vec3 rock = mix(vec3(0.46, 0.42, 0.37), vec3(0.72, 0.68, 0.60), smoothstep(0.35, 0.75, n3 * 0.6 + N.y * 0.35)); // dry-brushed
+  rock *= 0.9 + 0.18 * (fb(vec2(p.x * 0.05, h * 0.6) + n2) - 0.5); // weathering
+  rock = mix(rock, vec3(0.33, 0.38, 0.20), smoothstep(0.6, 0.95, N.y) * (1.0 - smoothstep(24.0, 36.0, h)) * smoothstep(0.45, 0.7, n2) * 0.7); // scrub on the ledges
+  float rocky = smoothstep(19.0, 32.0, h + n2 * 8.0);
+  c = mix(c, rock, rocky);
   c = mix(c, vec3(0.95, 0.96, 0.97), smoothstep(44.0, 52.0, h + n2 * 9.0) * smoothstep(0.45, 0.75, N.y));
   // whose land: paint brushed over the flock, strong along the frontier
   vec4 id = texture2D(uId, (p + 0.5) / vec2(RWF, RHF)) * 255.0;
@@ -80,7 +124,7 @@ void main() {
   bool front = o1.a != o2.a;
   float lum = dot(c, vec3(0.3, 0.59, 0.11));
   float own = step(0.5, o1.a);
-  c = mix(c, o1.rgb * (0.5 + lum * 1.1), land * own * (0.14 + (front ? 0.42 * (1.0 - smoothstep(0.0, 8.0, bd)) * (0.45 + 0.55 * smoothstep(0.3, 0.5, abs(fract((p.x - p.y) * 0.13) - 0.5) * 2.0)) : 0.0)));
+  c = mix(c, o1.rgb * (0.5 + lum * 1.1), land * own * (1.0 - rocky * 0.85) * (0.14 + (front ? 0.42 * (1.0 - smoothstep(0.0, 8.0, bd)) * (0.45 + 0.55 * smoothstep(0.3, 0.5, abs(fract((p.x - p.y) * 0.13) - 0.5) * 2.0)) : 0.0)));
   float line = 1.0 - smoothstep(0.0, 1.0, (bd - max(0.7, px * 0.6)) / max(px, 0.4));
   c = mix(c, vec3(0.93, 0.89, 0.76), line * land * (front ? 0.7 : 0.0));
   // roads of sand, pressed into the flock
@@ -89,15 +133,17 @@ void main() {
   c = mix(c, vec3(0.80, 0.69, 0.48) * (0.88 + 0.2 * n3) * (1.0 + (grain - 0.5) * 0.2 * fine), 1.0 - smoothstep(rw - 0.5, rw + 0.2 + px * 0.5, rd));
   // light from the north-west, and the shadows of whatever stands on the board
   vec3 L = normalize(vec3(-0.55, 0.75, -0.5));
-  float sh = clamp(dot(N, L) / 0.75, 0.0, 1.2), lit = getShadowMask();
-  c *= mix(vec3(0.36, 0.36, 0.42), vec3(1.06, 1.02, 0.94), sh * lit);
+  float sh = clamp(dot(N, L) / 0.75, 0.0, 1.25), lit = getShadowMask();
+  sh = pow(sh, 1.35); // a little more modelling on the hills
+  c *= mix(mix(vec3(0.34, 0.35, 0.44), vec3(0.64, 0.6, 0.6), rocky), vec3(1.08, 1.02, 0.92), sh * lit); // stone holds more light in its shadows
+  c *= 1.0 - 0.18 * wood * (1.0 - n2); // forests a shade darker within
   // water: poured resin, deep in the middle, with a glossy skin and white painted shores
   float shore = h - 0.35;
   float wet = 1.0 - smoothstep(-0.15, 0.15 + px * 0.05, shore);
   float rv = a.b + (n3 - 0.5) * 0.7, rwid = 2.5;
   float river = 1.0 - smoothstep(rwid, rwid + max(0.5, px), rv);
   c = mix(c, vec3(0.30, 0.24, 0.15), (1.0 - smoothstep(rwid + 0.5, rwid + 1.4 + px, rv)) * 0.7);
-  vec3 wat = mix(vec3(0.20, 0.47, 0.50), vec3(0.05, 0.20, 0.30), smoothstep(-0.2, -5.0, h));
+  vec3 wat = mix(vec3(0.20, 0.47, 0.50), vec3(0.05, 0.20, 0.30), smoothstep(0.1, -1.6, h));
   wat = mix(wat, mix(vec3(0.10, 0.31, 0.38), vec3(0.22, 0.48, 0.50), smoothstep(0.6, 2.5, rv)), river * (1.0 - wet));
   vec2 wp = p * 0.22 + vec2(n1 * 2.0, 0.0);
   float w0 = fb(wp), wx = fb(wp + vec2(0.2, 0.0)) - w0, wz = fb(wp + vec2(0.0, 0.2)) - w0;
@@ -106,8 +152,8 @@ void main() {
   wat += vec3(1.0, 0.93, 0.78) * (pow(max(0.0, dot(Nw, normalize(L + V))), 90.0) * 0.4 + pow(max(0.0, dot(Nw, normalize(vec3(0.25, 0.8, -0.6) + V))), 40.0) * 0.16);
   wat *= mix(0.62, 1.0, lit);
   c = mix(c, wat, max(wet, river));
-  float foam = wet * smoothstep(-0.75, -0.2, h + (n3 - 0.5) * 0.5);
-  c = mix(c, vec3(0.90, 0.94, 0.92), foam * 0.75);
+  float foam = wet * smoothstep(0.05, 0.28, h + (n3 - 0.5) * 0.12);
+  c = mix(c, vec3(0.90, 0.94, 0.92), foam * 0.7);
   // bridges where roads meet the river
   float br = (1.0 - smoothstep(1.5, 1.9, a.a)) * (1.0 - smoothstep(4.2, 4.8, a.b));
   c = mix(c, vec3(0.50, 0.36, 0.21) * (0.75 + 0.35 * step(0.25, fract(p.x * 0.9))), br);
@@ -235,6 +281,8 @@ export class MapView {
   private lamp: THREE.DirectionalLight; private flames: THREE.Mesh[];
   private ground: THREE.ShaderMaterial;
   private owners: THREE.Vector4[];
+  /** Each town's farmland: where, how far out, which way the furrows run. */
+  private fields: THREE.Vector4[];
   private towns: THREE.InstancedMesh[] = [];
   private figs: THREE.InstancedMesh[] = [];
   private flags: THREE.InstancedMesh; private flagCol: THREE.InstancedBufferAttribute; private flagKind: THREE.InstancedBufferAttribute;
@@ -285,6 +333,7 @@ export class MapView {
     idTex.minFilter = idTex.magFilter = THREE.NearestFilter; bTex.minFilter = bTex.magFilter = THREE.LinearFilter;
     idTex.needsUpdate = bTex.needsUpdate = true;
     this.owners = Array.from({ length: 16 }, () => new THREE.Vector4());
+    this.fields = Array.from({ length: 16 }, () => new THREE.Vector4());
     this.ground = new THREE.ShaderMaterial({
       lights: true,
       uniforms: {
@@ -292,7 +341,7 @@ export class MapView {
         uA: { value: half((k) => [R.height[k], R.forest[k], R.river[k], R.road[k]]) },
         uB: { value: bTex },
         uRoad: { value: lineTexture(ROAD_LINES, 6) }, uRiver: { value: lineTexture([RIVER], 10) },
-        uId: { value: idTex }, uOwner: { value: this.owners },
+        uId: { value: idTex }, uOwner: { value: this.owners }, uTown: { value: this.fields },
       },
       vertexShader: GROUND_VS, fragmentShader: GROUND_FS,
     });
@@ -313,23 +362,45 @@ export class MapView {
       this.scene.add(me);
       return me;
     };
-    // ---- forests
+    // ---- forests: stands of pine and of broadleaf, thick in the middle, thinning to the edge
     {
-      const spots: number[] = [], rr = rng(17);
-      for (let z = 4; z < RH; z += 5.2) for (let x = 4; x < RW; x += 5.2) {
-        const px = x + (rr() - 0.5) * 5, pz = z + (rr() - 0.5) * 5, f = R.forestAt(px, pz);
-        if (f > 0.15 && rr() < f * 1.3) spots.push(px, pz);
+      const pine: number[] = [], broad: number[] = [], rr = rng(17);
+      for (let z = 3; z < RH; z += 4.1) for (let x = 3; x < RW; x += 4.1) {
+        const px = x + (rr() - 0.5) * 4, pz = z + (rr() - 0.5) * 4, f = R.forestAt(px, pz);
+        if (f < 0.12 || rr() > f * 1.5) continue;
+        const kind = fbm(px / 60, pz / 60, 5, 2) + R.heightAt(px, pz) * 0.012 + (rr() - 0.5) * 0.18;
+        (kind > 0.53 ? pine : broad).push(px, pz, f);
       }
-      const b = new ModelBuilder('lowpoly');
-      b.cone(1.5, 3.4, 6, 0xffffff, true, [0, 2.2, 0]).cone(1.05, 2.5, 6, 0xffffff, true, [0, 3.7, 0]).cyl(0.2, 0.25, 0.8, 4, 0x4b3522, false, [0, 0.3, 0]);
-      const t = inst(b.build(), spots.length / 2), col = t.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute;
-      t.count = spots.length / 2;
-      for (let k = 0; k < t.count; k++) {
-        const x = spots[k * 2], z = spots[k * 2 + 1], s = 0.8 + rr() * 0.6;
-        t.setMatrixAt(k, this.m4.compose(this.v.set(x, R.heightAt(x, z) - 0.2, z), this.q.setFromEuler(this.e.set(0, rr() * 6, 0)), this.s.set(s, s * (0.85 + rr() * 0.4), s)));
-        this.c.setHSL(0.24 + rr() * 0.07, 0.34 + rr() * 0.12, 0.2 + rr() * 0.1);
-        col.setXYZ(k, this.c.r, this.c.g, this.c.b);
+      const P = new ModelBuilder('lowpoly');
+      P.cone(1.5, 3.4, 6, 0xffffff, true, [0, 2.2, 0]).cone(1.05, 2.5, 6, 0xffffff, true, [0, 3.7, 0]).cyl(0.2, 0.25, 0.8, 4, 0x4b3522, false, [0, 0.3, 0]);
+      const B = new ModelBuilder('lowpoly');
+      B.ball(1.55, 0xffffff, true, [0, 2.5, 0]).ball(1.1, 0xffffff, true, [0.75, 3.2, 0.35]).ball(1.0, 0xffffff, true, [-0.7, 3.05, -0.4]).cyl(0.22, 0.3, 1.4, 4, 0x4b3522, false, [0, 0.6, 0]);
+      const plant = (geo: THREE.BufferGeometry, spots: number[], hue: number, sat: number, lit: number, wide: number) => {
+        const t = inst(geo, spots.length / 3), col = t.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute;
+        t.count = spots.length / 3;
+        for (let k = 0; k < t.count; k++) {
+          const x = spots[k * 3], z = spots[k * 3 + 1], f = spots[k * 3 + 2], s = (0.7 + rr() * 0.5) * (0.8 + f * 0.45);
+          t.setMatrixAt(k, this.m4.compose(this.v.set(x, R.heightAt(x, z) - 0.2, z), this.q.setFromEuler(this.e.set(0, rr() * 6, 0)), this.s.set(s * wide, s * (0.85 + rr() * 0.4), s * wide)));
+          const patch = fbm(x / 25, z / 25, 9, 2);
+          this.c.setHSL(hue + (patch - 0.5) * 0.08 + rr() * 0.03, sat + rr() * 0.1, lit + (patch - 0.5) * 0.08 + rr() * 0.06);
+          if (hue < 0.2 && rr() < 0.05) this.c.setHSL(0.08 + rr() * 0.05, 0.45, 0.32); // the odd one turning
+          col.setXYZ(k, this.c.r, this.c.g, this.c.b);
+        }
+      };
+      // out in the open: a lone oak here and there, a copse, a line of them by a road
+      const R2 = R as unknown as { road: Float32Array; n: number; m: number };
+      const roadAt = (x: number, z: number) => R2.road[Math.min(R2.m - 1, Math.max(0, Math.round(z / 2.5))) * R2.n + Math.min(R2.n - 1, Math.max(0, Math.round(x / 2.5)))];
+      const towns = world.towns;
+      for (let k = 0; k < 2600; k++) {
+        const x = 8 + rr() * (RW - 16), z = 8 + rr() * (RH - 16), h = R.heightAt(x, z), rd = roadAt(x, z);
+        if (h < 1 || h > 16 || R.forestAt(x, z) > 0.08 || rd < 2.2 || towns.some((t) => Math.hypot(t.x - x, t.z - z) < 30 + Math.sqrt(t.pop) * 0.3)) continue;
+        const copse = fbm(x / 40, z / 40, 31, 2) > 0.6, byRoad = rd < 4.5 && rr() < 0.5;
+        if (!copse && !byRoad && rr() > 0.18) continue;
+        broad.push(x, z, 0.35);
+        if (copse) for (let j = 0; j < 3; j++) broad.push(x + (rr() - 0.5) * 6, z + (rr() - 0.5) * 6, 0.25);
       }
+      plant(P.build(), pine, 0.3, 0.3, 0.17, 1);
+      plant(B.build(), broad, 0.2, 0.38, 0.24, 1.05);
     }
     // ---- towns
     const most = [15, 15 * WALL_N, 15 * MAP_HOUSES, 15, 15];
@@ -486,6 +557,7 @@ export class MapView {
     w.towns.forEach((t, i) => {
       const hex = ownerColor(t.owner);
       this.owners[i].set((hex >> 16) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255, t.owner + 1);
+      if (i < 16) this.fields[i].set(t.x, t.z, 24 + Math.sqrt(Math.max(0, t.pop)) * 0.38, i * 0.77 + 0.3);
       this.c.setHex(hex);
       const cap = t.def.kind === 'capital', s = 0.75 + S * 0.42, y = this.h(t.x, t.z) + 0.9 * (0.75 + S * 0.42), turn = i * 1.3, R = cap ? 8.8 : 7.4;
       const put = (mesh: number, u: number, v: number, yaw: number, sx: number, sy: number, col?: number) => {
