@@ -520,13 +520,17 @@ export class App {
       if (k === '+' || k === '=') this.changeSpeed(1);
       if (k === '-' || k === '_') this.changeSpeed(-1);
       if (this.mode !== 'map') return;
+      if (k === ' ') { e.preventDefault(); if (!e.repeat && !this.trans) this.paused = !this.paused; } // in battle it shows the placements
       if (k === 'escape') { this.selArmy = null; this.selTown = null; this.ui.selection(); }
       if (k === 'h' && this.selArmy?.faction === BLUE) this.campaign.halt(this.selArmy);
       if (k === 'tab') { e.preventDefault(); this.cycle(); }
       if (k === 'enter') { const o = this.selArmy ?? this.selTown; if (o) this.enter(o); }
       if (k === 'b') { const s = this.campaign.battles.find((q) => q.player); if (s) this.enter(s); }
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.key.toLowerCase());
+      if (e.key === ' ' && this.mode === 'map' && !this.ui.modal) e.preventDefault(); // or it would press the last clicked button
+    });
     window.addEventListener('blur', () => this.keys.clear());
   }
 
