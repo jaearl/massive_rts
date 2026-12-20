@@ -23,7 +23,7 @@ export class Strategist {
   private recruit() {
     const c = this.c, f = this.f;
     const own = c.townsOf(f);
-    for (const t of own) t.focus = c.gold[f] > 500 && t.levies < 1 ? 'levies' : 'taxes';
+    for (const t of own) t.focus = c.gold[f] > 500 && t.recruits < 1 ? 'levies' : 'taxes';
     const foe = [0, 0, 0, 0, 0];
     for (const a of c.armies) if (a.faction !== f) for (const u of a.units) foe[u.type] += u.count * UNIT_STATS[u.type].cost;
     const tot = foe.reduce((x, y) => x + y, 0) || 1, s = foe.map((x) => x / tot);
@@ -39,7 +39,7 @@ export class Strategist {
       }
     }
     if (c.armiesOf(f).length < Math.min(5, 2 + Math.floor(own.length / 3)) && c.gold[f] > ARMY_COST + BAT_COST[0] + 180) {
-      const home = own.filter((t) => t.battle < 0 && t.levies >= 1).sort((a, b) => b.levies - a.levies)[0];
+      const home = own.filter((t) => t.battle < 0 && t.recruits >= 1).sort((a, b) => b.recruits - a.recruits)[0];
       if (home) c.raiseArmy(home, f);
     }
   }
@@ -85,10 +85,10 @@ export class Strategist {
       if (busy.has(a) || !a.alive) continue;
       if (a.men >= a.full * 0.6 && a.units.length >= 5) continue;
       const here = c.townAt(a.x, a.z);
-      const home = here?.owner === f ? here : c.townsOf(f).filter((t) => t.battle < 0).sort((p, q) => dist(p, a) - p.levies * 25 - (dist(q, a) - q.levies * 25))[0];
+      const home = here?.owner === f ? here : c.townsOf(f).filter((t) => t.battle < 0).sort((p, q) => dist(p, a) - p.recruits * 25 - (dist(q, a) - q.recruits * 25))[0];
       if (!home) continue;
       // nothing left to gain here and too few to fight alone: join another army
-      if (here === home && here.levies < 1 && a.units.length < 5) {
+      if (here === home && here.recruits < 1 && a.units.length < 5) {
         const host = free.filter((b) => b !== a && b.alive && b.units.length + a.units.length <= MAX_BATS).sort((p, q) => dist(p, a) - dist(q, a))[0];
         if (host) { busy.add(a); if (!c.merge(host, a)) c.order(a, host.x, host.z); continue; }
       }
@@ -129,9 +129,9 @@ export class Strategist {
       // nothing winnable: gather where the recruits are, towards the front
       busy.add(a);
       const here = c.townAt(a.x, a.z);
-      if (here?.owner === f && here.levies >= 1 && a.units.length < MAX_BATS) continue;
+      if (here?.owner === f && here.recruits >= 1 && a.units.length < MAX_BATS) continue;
       const front = c.towns[CAPITAL[1 - f]];
-      const worth = (t: Town) => t.levies * 60 - dist(t, a) * 0.5 - dist(t, front) * 0.15;
+      const worth = (t: Town) => t.recruits * 60 - dist(t, a) * 0.5 - dist(t, front) * 0.15;
       const rally = c.townsOf(f).filter((t) => t.battle < 0).sort((p, q) => worth(q) - worth(p))[0];
       if (rally && rally !== here) c.order(a, rally.x, rally.z, 'town', rally.id);
       else {

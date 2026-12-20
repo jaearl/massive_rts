@@ -527,6 +527,22 @@ export class MapView {
       if (S >= 2.2) blob(v.x - v.fx * 4, v.z - v.fz * 4, S * 4);
       flag(v.x + v.fx * S, this.h(v.x, v.z), v.z + v.fz * S, S * (a === sel ? 1.65 : 1.45), a.faction, a.id * 2.1);
     }
+    // ---- levies standing by their town
+    for (const t of w.towns) {
+      const ts = 0.75 + S * 0.42, fs = S * 1.25, gap = fs * 1.4;
+      t.called.forEach((u, i) => {
+        for (let q = 0; q < 3; q++) {
+          const k = cnt[u.type];
+          if (k >= MAX_FIG) return;
+          cnt[u.type]++;
+          const x = t.x - 8.5 * ts - Math.floor(i / 2) * gap * 1.3, z = t.z + 3 * ts + ((i % 2) * 3.6 + q) * gap, m = this.figs[u.type];
+          m.setMatrixAt(k, this.m4.compose(this.v.set(x, this.h(x, z), z), this.q.setFromEuler(this.e.set(0, -0.5, 0)), this.s.set(fs, fs, fs)));
+          this.c.setHex(ownerColor(t.owner));
+          (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, this.c.r, this.c.g, this.c.b);
+          if (S < 2.2) blob(x, z, fs * 0.55);
+        }
+      });
+    }
     for (const [id, v] of this.vis) if (!v.seen) this.vis.delete(id);
     this.figs.forEach((m, ty) => { m.count = cnt[ty]; m.instanceMatrix.needsUpdate = true; (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).needsUpdate = true; });
     this.flags.count = nf; this.flags.instanceMatrix.needsUpdate = true; this.flagCol.needsUpdate = true; this.flagKind.needsUpdate = true;

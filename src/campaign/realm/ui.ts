@@ -147,6 +147,12 @@ export class RealmUI {
     ret.onclick = () => { if (ret.dataset.sure) { a.retreat(); ret.remove(); } else { ret.dataset.sure = '1'; ret.textContent = 'Sure? Retreat'; setTimeout(() => { delete ret.dataset.sure; ret.textContent = 'Retreat'; }, 3000); } };
     if (my < 0) { this.cap.remove(); ret.remove(); }
     if (my >= 0) this.orders = [this.cap, ret];
+    const town = s.visit && s.town?.owner === BLUE ? s.town : null;
+    if (town) {
+      const l = el('button', '', btn) as HTMLButtonElement, show = () => { l.textContent = town.focus === 'levies' ? 'Send the levies home' : 'Call up levies'; };
+      show();
+      l.onclick = () => { town.focus = town.focus === 'levies' ? 'taxes' : 'levies'; show(); l.blur(); };
+    }
     el('button', '', btn, 'To the map <kbd>M</kbd>').onclick = () => a.leave();
   }
 
@@ -181,11 +187,11 @@ export class RealmUI {
       if (o.owner === BLUE) {
         el('div', 'panel-title', p, 'Orders for the town');
         const f = el('div', 'prow focus', p);
-        for (const [k, t, tip] of [['taxes', 'Collect taxes', 'twice the gold'], ['levies', 'Call up levies', 'recruits come 2.5× as fast, half the gold']] as const) {
+        for (const [k, t, tip] of [['taxes', 'Collect taxes', 'twice the gold; men called up go home'], ['levies', 'Call up levies', 'recruits turn out under arms and defend the town, and more come forward 2.5× as fast; half the gold']] as const) {
           const b = el('button', k, f, t); b.title = tip; b.onclick = () => { o.focus = k; this.fill(); };
         }
         const r = el('div', 'prow', p);
-        const ra = el('button', 'raise', r, `Raise an army · ${ARMY_COST + BAT_COST[0]} g`);
+        const ra = el('button', 'raise', r);
         ra.onclick = () => { const why = c.raiseBlocker(o, BLUE); if (why) { this.hint(`Cannot raise an army: ${why}.`); return; } const n = c.raiseArmy(o, BLUE)!; a.selArmy = n; a.selTown = null; this.selection(); };
         const tw = el('button', 'tower', r, `Add a tower · ${TOWER_COST} g`);
         tw.onclick = () => { const why = c.towerBlocker(o, BLUE); if (why) this.hint(`Cannot build: ${why}.`); else c.buildTower(o, BLUE); this.fill(); };
@@ -205,7 +211,7 @@ export class RealmUI {
     if (!o || p.classList.contains('hidden')) return;
     const Q = (s: string) => p.querySelector<HTMLElement>(s);
     const comp = Q('.comp');
-    const units = o instanceof Army ? o.units : o.garrison;
+    const units = o instanceof Army ? o.units : o.defenders;
     if (comp) {
       const by = [0, 0, 0, 0, 0], n = [0, 0, 0, 0, 0], st = [0, 0, 0, 0, 0];
       for (const u of units) { by[u.type] += u.count; n[u.type]++; st[u.type] += u.rank; }
@@ -220,10 +226,11 @@ export class RealmUI {
       const why = hire.length ? c.hireBlocker(o, 2) : null;
       hire.forEach((b, t) => b.classList.toggle('locked', !!c.hireBlocker(o, t)));
       const t = c.townAt(o.x, o.z);
-      if (Q('.hwhy')) setText(Q('.hwhy')!, why && !why.startsWith('needs') ? why[0].toUpperCase() + why.slice(1) + '.' : t ? `${Math.floor(t.levies)} battalions can be raised at ${t.name}.` : '');
+      if (Q('.hwhy')) setText(Q('.hwhy')!, why && !why.startsWith('needs') ? why[0].toUpperCase() + why.slice(1) + '.' : t ? `${Math.floor(t.recruits)} battalions can be raised at ${t.name}.` : '');
       Q('.merge')?.classList.toggle('hidden', !this.partner(o));
     } else {
-      setText(Q('.pline')!, `${o.def.about}. ${o.owner === NEUTRAL ? 'Answers to nobody.' : FACTION_NAMES[o.owner] + '.'} ${this.people(o)}. ${num(o.men)} men, ${o.towers} of ${MAX_TOWERS} towers, ${o.income.toFixed(0)} gold a day${o.owner === BLUE ? `, ${Math.floor(o.levies)} battalions of recruits` : ''}`);
+      setText(Q('.pline')!, `${o.def.about}. ${o.owner === NEUTRAL ? 'Answers to nobody.' : FACTION_NAMES[o.owner] + '.'} ${this.people(o)}. ${num(o.men)} men, ${o.towers} of ${MAX_TOWERS} towers, ${o.income.toFixed(0)} gold a day${o.owner === BLUE ? `. ${o.called.length ? `${o.called.length} battalions called up, ` : ''}${Math.floor(o.levies)} more ready to be called` : ''}`);
+      if (o.owner === BLUE) { const l = c.levyFor(o, BLUE); setText(Q('.raise')!, `Raise an army${l.units.length > 1 ? ` of ${l.units.length}` : ''} · ${l.cost} g`); }
       Q('.taxes')?.classList.toggle('active', o.focus === 'taxes'); Q('.levies')?.classList.toggle('active', o.focus === 'levies');
       Q('.raise')?.classList.toggle('locked', !!c.raiseBlocker(o, BLUE)); Q('.tower')?.classList.toggle('locked', !!c.towerBlocker(o, BLUE));
     }
@@ -322,7 +329,7 @@ export class RealmUI {
       const e = this.townL[i];
       const k = `tl ${cls(t.owner)} ${t.def.kind}${a.selTown === t ? ' sel' : ''}${a.over === t ? ' over' : ''}`;
       if (e.className !== k) e.className = k;
-      setText(e.lastElementChild as HTMLElement, `${num(t.men)}${t.owner === BLUE && t.levies >= 1 ? ` · ${Math.floor(t.levies)} recruits` : ''}`);
+      setText(e.lastElementChild as HTMLElement, `${num(t.men)}${t.owner === BLUE && t.called.length ? ` · ${t.called.length} called up` : t.owner === BLUE && t.levies >= 1 ? ` · ${Math.floor(t.levies)} recruits` : ''}`);
       this.place(e, t.x, M.h(t.x, t.z), t.z + 9 * (0.75 + S * 0.42));
     });
     const seen = new Set<number>();

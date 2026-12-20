@@ -248,6 +248,57 @@ export class Battle {
     }
   }
 
+  /** Levies on show in a visited town, in the order they were called up. */
+  private levies: { b: Battalion; u: Unit; x: number; z: number; home: boolean }[] = [];
+  private door = 0;
+  /** Bring the levies on the field in line with the town's: new ones come out of their houses, others go back in. */
+  levy(want: Unit[], ready = false) {
+    const w = this.sim, t = this.town, d = this.spec.visit;
+    if (!t || !d) return;
+    for (const l of this.levies) if (!l.home && !want.includes(l.u)) { l.home = true; w.orderMove(l.b, t.x + d.x * 40, t.z + d.z * 40, -d.x, -d.z); }
+    for (const u of want) {
+      if (this.levies.some((l) => l.u === u && !l.home)) continue;
+      // in front of the town, on both sides of the road, in as many rows as it takes
+      let k = 0;
+      while (this.levies.some((l) => !l.home && l.b.tag === -100 - k)) k++;
+      const row = Math.floor(k / 4), lat = [-30, 30, -82, 82][k % 4], r = (w.ring ? 122 : 106) + row * 17;
+      const x = t.x + d.x * r - d.z * lat, z = t.z + d.z * r + d.x * lat, from = 44 - (k % 3) * 9, side = ((k % 3) - 1) * 16;
+      const b = w.createBattalion(this.defender, u.type, ready ? x : t.x + d.x * from - d.z * side, ready ? z : t.z + d.z * from + d.x * side, d.x, d.z);
+      b.tag = -100 - k; b.kills = u.kills; b.rank = u.rank; b.forming = !ready;
+      b.ax = b.tx = b.ox = b.cx; b.az = b.tz = b.oz = b.cz;
+      b.count = ready ? Math.round(u.count) : 4;
+      this.owner.set(b.id, GARRISON);
+      w.teams[this.defender].typeCount[u.type] += b.count;
+      this.levies.push({ b, u, x, z, home: false });
+    }
+  }
+  /** A man called up steps out of one of the houses nearby. */
+  private doorFor(b: Battalion): P2 | null {
+    const H = this.sim.obstacles;
+    if (b.tag > -100 || !H.length) return null;
+    let best = H[0], bd = Infinity;
+    for (let k = 0; k < 6; k++) { const h = H[Math.floor(Math.random() * H.length)], q = Math.hypot(h.x - b.ax, h.z - b.az); if (q < bd) { bd = q; best = h; } }
+    return { x: best.x + Math.sin(best.yaw) * 2.6, z: best.z + Math.cos(best.yaw) * 2.6 };
+  }
+  /** The levies gather man by man, then march out; those sent home walk back and scatter. */
+  private gather() {
+    const w = this.sim, d = this.spec.visit!;
+    this.door++;
+    for (const l of this.levies) {
+      const b = l.b, full = Math.round(l.u.count), n = w.teams[this.defender].typeCount;
+      if (l.home) {
+        if (b.moving || this.door % 3) continue;
+        const k = Math.min(b.count, 5);
+        b.count -= k; n[b.type] -= k;
+        if (!b.count) w.dismiss(b);
+      } else if (b.forming) {
+        if (this.door % 2 === 0) { const k = Math.min(3, full - b.count); b.count += k; n[b.type] += k; }
+        if (b.count >= full) w.orderMove(b, l.x, l.z, d.x, d.z);
+      }
+    }
+    this.levies = this.levies.filter((l) => l.b.alive);
+  }
+
   strengthOf(side: number) {
     let s = 0;
     for (const b of this.sim.batList) if (b.team === side) s += weight(b.type, b.count);
@@ -281,9 +332,12 @@ export class Battle {
     if (this.folk.length) w.builders = [];
     w.step();
     if (this.folk.length) this.stroll(TICK);
+    if (this.levies.length) this.gather();
     if (v) {
       v.applyEvents(w.events);
+      if (this.spec.visit) v.doors ??= (b) => this.doorFor(b);
       v.update(TICK);
+      if (this.spec.visit) v.deaths.length = 0; // nobody dies here: men only go home
       // men who walked off the field did not die there
       if (v.deaths.length) v.deaths = v.deaths.filter((d) => Math.max(Math.abs(d.x), Math.abs(d.z)) < HALF - 22);
     }

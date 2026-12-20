@@ -412,7 +412,7 @@ export class App {
     if (!w.town && !a) { this.leave(); return; }
     const s = c.site(w.town ? w.town.battle : a!.battle);
     if (s) { this.ui.hint(`${s.title}!`); this.enter(s); return; }
-    if (!a) return;
+    if (!a) { w.battle.levy(w.town!.called); return; }
     const v = w.battle.spec.visit!, gone = this.march && this.march.x * v.x + this.march.z * v.z > 205;
     if ((a.state !== 'idle') !== !!w.battle.spec.march || gone) this.enter(a); // set off, arrived, or marched out of this country
   }

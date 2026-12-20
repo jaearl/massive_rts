@@ -543,6 +543,9 @@ export class Sim {
     return b;
   }
 
+  /** An empty battalion is struck off without anybody having fallen. */
+  dismiss(b: Battalion) { if (b.alive) this.removeBattalion(b); }
+
   private removeBattalion(b: Battalion) {
     b.alive = false;
     b.selected = false;

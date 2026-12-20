@@ -77,6 +77,8 @@ export class Soldiers {
   private shots = new Map<number, { x: number; z: number; sx: number; sz: number; stones: number[] }>();
   private rnd = Math.random;
   deaths: DeathEvent[] = [];
+  /** Where a man joining this battalion appears (default: in its middle). */
+  doors: ((b: Battalion) => { x: number; z: number } | null) | null = null;
   /** Heaps of the dead; whoever draws the dead lays them there. */
   piles = new Piles();
   /** How high each man stands on the dead (m), and how much he leans into the climb. */
@@ -326,7 +328,7 @@ export class Soldiers {
       if (this.shown && !this.placed.has(b.id)) continue;
       const list = this.lists.get(b.id);
       const have = list ? list.length : 0;
-      for (let k = have; k < b.count; k++) this.add(b, b.cx, b.cz);
+      for (let k = have; k < b.count; k++) { const p = this.doors?.(b); this.add(b, p ? p.x : b.cx, p ? p.z : b.cz); }
     }
 
     for (let k = 0; k < this.pHi; k++) {

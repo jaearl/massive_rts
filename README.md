@@ -244,6 +244,7 @@ Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
 
 **On the map**
 - Scroll in on (or double-click) any battle, town or army to go down to it; scroll out or press M to come back. A marching army keeps marching while you watch it, and if somebody attacks the place you are looking at, you are there for the battle.
+- **Call up levies** (in a town's panel, or while visiting it) brings recruits out under arms: up to 6 battalions in a capital and 3 elsewhere. They help defend the town and join the next army raised there, at the usual price. The town pays half the gold meanwhile; going back to taxes sends them home.
 - Towns grow. At 3,000 people a town starts on its walls, which take 8 days. Walled towns have to be besieged: foot and horse can only hack at gates, catapults can also knock down walls, and everybody then files through the breach.
 
 **Battle controls** (the same in the main game)
