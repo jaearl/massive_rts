@@ -81,7 +81,7 @@ export class RealmUI {
       <p>You are <b class="blue">House Merrow</b>. Take <b class="redf">Korvath</b>, the seat of House Tarrock in the north-east, before they take Merrowgate. Towns pay gold, grow, and build by themselves: houses, workshops, a church, towers and at last walls. The more people, the more there is.</p>
       <p><b>Armies raise themselves.</b> Towns train battalions as long as there is gold. Click a town of yours to choose its priority (development or troops) and which kinds it trains. Bigger towns support more battalions. They join an army resting in town, form a new one, or march out to one in the field.</p>
       <p>Two armies are ready. <b>Send one to Fernby or Oxenholt</b> and your first battle is half a minute away.</p>${P.tips.map((t) => `<p>${t}</p>`).join('')}</div>
-      <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it</li><li>With one of your towns selected, <b>right-click</b> to set where its new troops gather</li><li><b>Scroll in</b> on a battle, a town or an army (or <b>double-click</b> it) to go down to it; scroll out to come back (<kbd>M</kbd>)</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>Space</kbd> pause</li></ul>
+      <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it; <kbd>X</kbd> splits it</li><li>With one of your towns selected, <b>right-click</b> to set where its new troops gather</li><li><b>Scroll in</b> on a battle, a town or an army (or <b>double-click</b> it) to go down to it; scroll out to come back (<kbd>M</kbd>)</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>Space</kbd> pause</li></ul>
       <h2>In battle (<kbd>P</kbd> pauses)</h2><ul><li><b>Right-click</b> to march, <b>right-click an enemy</b> to attack, twice to <b>run</b>; <b>right-drag</b> to draw the line</li><li><b>Click</b> or <b>drag a box</b> to select, <kbd>Ctrl</kbd> adds, double-click = all of a kind, <kbd>Ctrl+A</kbd> = all, <kbd>Ctrl+1</kbd>…<kbd>9</kbd> groups</li><li><kbd>Alt</kbd>+right-drag moves a formation as it stands; hold <kbd>Space</kbd> to see all placements</li><li><kbd>⌫</kbd> halt, <kbd>R</kbd> run, <kbd>G</kbd> guard, <kbd>F</kbd> fire at will, <kbd>L</kbd> loose, <kbd>K</kbd> skirmish; <b>middle-drag</b> turns and tilts the view</li><li><b>Morale</b> is the thin bar on each card. Losses, enemies in the flank or back, cavalry charges and friends running wear it down; at nothing a battalion breaks and runs (⚑). Left alone it rallies and is yours again. A beaten army does the same on the map</li><li>Orders can be given while paused. Gates fall to any foot, walls only to catapults</li></ul></div></div>`;
     this.startBtn = el('button', 'go', box, 'Mustering the armies…') as HTMLButtonElement;
     this.startBtn.disabled = true;
@@ -180,7 +180,9 @@ export class RealmUI {
       el('button', '', r, 'Halt <kbd>H</kbd>').onclick = () => c.halt(o);
       const m = el('button', 'merge', r, 'Join armies');
       m.onclick = () => { const b = this.partner(o); if (b && c.merge(o, b)) { this.fill(); this.hint(`${b.name}'s men join ${o.name}.`); } };
+      el('button', 'cut', r, 'Split <kbd>X</kbd>').onclick = () => this.startSplit(o);
       el('button', '', r, 'Go down to them <kbd>Enter</kbd>').onclick = () => a.enter(o);
+      if (this.cut?.army === o) this.splitter(el('div', 'split', p), o, this.cut.n); else this.cut = null;
     } else {
       el('div', `pname ${cls(o.owner)}`, p, o.name);
       el('div', 'muted pline', p, o.def.about);
@@ -192,6 +194,50 @@ export class RealmUI {
     }
     this.fill();
   }
+
+  /** The army being divided, and how many battalions of each kind are to go. */
+  private cut: { army: Army; n: number[] } | null = null;
+  startSplit(o: Army) {
+    if (this.cut) { this.cut = null; this.selection(); return; }
+    const why = this.app.campaign.blocker(o);
+    if (why) { this.hint(`${o.name} is ${why}.`); return; }
+    if (o.units.length < 2) { this.hint('One battalion cannot be divided.'); return; }
+    const n = [0, 0, 0, 0, 0];
+    for (const u of o.units) n[u.type]++;
+    // half of everything to begin with; odd ones by turns
+    let up = false;
+    this.cut = { army: o, n: n.map((k) => { if (k % 2) up = !up; return (k >> 1) + (k % 2 && !up ? 1 : 0); }) };
+    this.selection();
+  }
+  private splitter(box: HTMLElement, o: Army, n: number[]) {
+    el('div', 'chead', box, 'Battalions for the new army');
+    const has = (ty: number) => o.units.filter((u) => u.type === ty).length, rows: (() => void)[] = [];
+    UNIT_NAMES.forEach((name, ty) => {
+      if (!has(ty)) return;
+      const r = el('div', 'srow', box, `<i>${UNIT_ICONS[ty]}</i><span>${name}</span>`);
+      const less = el('button', '', r, '−') as HTMLButtonElement, val = el('b', '', r), more = el('button', '', r, '+') as HTMLButtonElement;
+      const step = (d: number) => { n[ty] = Math.max(0, Math.min(has(ty), n[ty] + d)); show(); };
+      less.onclick = () => { step(-1); less.blur(); }; more.onclick = () => { step(1); more.blur(); };
+      rows.push(() => { n[ty] = Math.min(n[ty], has(ty)); setText(val, `${n[ty]} of ${has(ty)}`); less.disabled = !n[ty]; more.disabled = n[ty] >= has(ty); });
+    });
+    const r = el('div', 'prow', box), go = el('button', 'go', r) as HTMLButtonElement;
+    go.onclick = () => {
+      const b = this.app.campaign.split(o, n);
+      if (!b) { this.hint('That cannot be done now.'); return; }
+      this.cut = null; this.app.selArmy = b; this.app.selTown = null;
+      this.selection();
+      this.hint(`${b.name} takes ${b.units.length} battalions (${num(b.men)} men) from ${o.name}. Right-click where they should go.`);
+    };
+    el('button', '', r, 'Cancel').onclick = () => { this.cut = null; this.selection(); };
+    const show = this.cutShow = () => {
+      rows.forEach((f) => f());
+      const k = n.reduce((x, y) => x + y, 0);
+      setText(go, k && k < o.units.length ? `Split off ${k} of ${o.units.length}` : k ? 'Somebody has to stay' : 'Choose battalions');
+      go.disabled = !k || k >= o.units.length;
+    };
+    show();
+  }
+  private cutShow: (() => void) | null = null;
 
   /** Everything a town is busy with: what, a word about it, and how far along (0 to 1). */
   private busy(t: Town) {
@@ -283,6 +329,8 @@ export class RealmUI {
       }
       const to2 = o.joins >= 0 ? c.army(o.joins) : null;
       if (Q('.hwhy')) setText(Q('.hwhy')!, o.recruits >= 0 ? 'On their way to the rally point. Give them an order and they become an army of their own.' : o.state === 'flee' || c.beaten(o) ? (o.next ? 'Your orders will be carried out as soon as the men have rallied.' : 'Right-click to give orders now: they will be carried out once the men have rallied.') : to2 ? `Reinforcements for ${to2.name}. Give them an order and they become an army of their own.` : o.units.length < MAX_BATS ? 'New battalions join by themselves, quickest while the army rests in a town.' : 'At full strength.');
+      if (this.cut?.army === o) { if (c.blocker(o)) { this.cut = null; this.selection(); return; } this.cutShow?.(); }
+      Q('.cut')?.classList.toggle('hidden', !!c.blocker(o) || o.units.length < 2);
       Q('.merge')?.classList.toggle('hidden', !this.partner(o));
     } else {
       setText(Q('.pline')!, `${o.stageName}. ${o.def.about}. ${o.owner === NEUTRAL ? 'Answers to nobody' : FACTION_NAMES[o.owner]}. ${num(o.pop)} people, ${o.growth * 7 >= 1 ? `${num(o.growth * 7)} more a week` : 'no longer growing'}. ${o.income.toFixed(0)} gold a day, ${o.towers} towers${o.walls ? ' and walls' : ''}. ${num(o.men)} men${o.muster.length ? `, ${o.muster.length} battalions ready to march` : ''}.`);

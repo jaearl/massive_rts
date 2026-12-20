@@ -527,6 +527,7 @@ export class App {
       if (k === 'escape' && this.rallying) { this.rallying = null; return; }
       if (k === 'escape') { this.selArmy = null; this.selTown = null; this.ui.selection(); }
       if (k === 'h' && this.selArmy?.faction === BLUE) this.campaign.halt(this.selArmy);
+      if (k === 'x' && this.selArmy?.faction === BLUE) this.ui.startSplit(this.selArmy);
       if (k === 'tab') { e.preventDefault(); this.cycle(); }
       if (k === 'enter') { const o = this.selArmy ?? this.selTown; if (o) this.enter(o); }
       if (k === 'b') { const s = this.campaign.battles.find((q) => q.player); if (s) this.enter(s); }

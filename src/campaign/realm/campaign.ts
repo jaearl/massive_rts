@@ -341,6 +341,24 @@ export class Campaign {
     this.disband(b);
     return true;
   }
+  /** Part of an army goes its own way under a new leader: `n` battalions of each kind. The new army stands beside the old one, which carries on. */
+  split(a: Army, n: number[]): Army | null {
+    const total = n.reduce((x, y) => x + y, 0);
+    if (this.blocker(a) || total < 1 || total >= a.units.length) return null;
+    if (a.recruits >= 0) this.commission(a);
+    const go = new Set<Unit>();
+    n.forEach((want, ty) => {
+      // every other one, from the strongest down: both armies get their share of worn battalions
+      const l = a.units.filter((u) => u.type === ty).sort((p, q) => q.count - p.count), odd = [...l.filter((_, i) => i % 2), ...l.filter((_, i) => i % 2 === 0)];
+      for (const u of odd.slice(0, want)) go.add(u);
+    });
+    if (!go.size || go.size >= a.units.length) return null;
+    const free = (k: number) => { const x = a.x - a.fz * k, z = a.z + a.fx * k; return this.realm.costAt(x, z) < 4 ? { x, z } : null; }, p = free(12) ?? free(-12) ?? { x: a.x, z: a.z };
+    const b = this.newArmy(a.faction, p.x, p.z);
+    b.units = a.units.filter((u) => go.has(u)); a.units = a.units.filter((u) => !go.has(u));
+    b.fx = a.fx; b.fz = a.fz; b.safeUntil = a.safeUntil;
+    return b;
+  }
   /** Battalions with no army to wait for set out after the weakest one in the field. */
   private reinforce(t: Town) {
     const f = t.owner, coming = (a: Army) => this.armies.reduce((n, b) => n + (b.joins === a.id ? b.units.length : 0), a.units.length);
