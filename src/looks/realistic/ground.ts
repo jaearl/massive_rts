@@ -8,7 +8,11 @@ import { LAYER_SCALE, LandTextures } from './landTextures';
 export interface LandData {
   height: THREE.DataTexture;
   ctrl: THREE.DataTexture;
+  /** Tilled land (red ploughed, green young, blue ripe) over a square: middle x, z and half its side. */
+  crop: { value: THREE.Texture }; cropBox: { value: THREE.Vector3 };
 }
+const noCrop = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+noCrop.needsUpdate = true;
 
 /** Weather uniforms shared with the scene (one object, so updating it updates every material). */
 export interface WxU {
@@ -43,13 +47,15 @@ export function makeLandData(t: Terrain, villages: { x: number; z: number }[], b
   const ctrl = new THREE.DataTexture(c, n, n, THREE.RGBAFormat);
   ctrl.minFilter = ctrl.magFilter = THREE.LinearFilter;
   ctrl.needsUpdate = true;
-  return { height, ctrl };
+  return { height, ctrl, crop: { value: noCrop }, cropBox: { value: new THREE.Vector3(0, 0, 1) } };
 }
 
 /** GLSL shared by the ground, grass and water shaders. */
 export const LAND_GLSL = /* glsl */`
 uniform sampler2D uHeight; uniform sampler2D uCtrl; uniform sampler2D uNoise;
 uniform vec3 uTerr; // extent, res, n
+uniform sampler2D uCrop; uniform vec3 uCropBox;
+vec2 cropUv(vec2 xz) { return (xz - uCropBox.xy) / (2.0 * uCropBox.z) + 0.5; }
 float terrainH(vec2 xz) {
   vec2 g = clamp((xz + uTerr.x) / uTerr.y, vec2(0.0), vec2(uTerr.z - 1.001));
   ivec2 i = ivec2(floor(g)); vec2 f = g - vec2(i);
@@ -84,7 +90,7 @@ export function groundMaterial(tex: LandTextures, data: LandData, ground: Ground
   const mat = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 });
   const u = {
     uAlb: { value: tex.albedo }, uNrm: { value: tex.normal }, uNoise: { value: tex.noise },
-    uHeight: { value: data.height }, uCtrl: { value: data.ctrl },
+    uHeight: { value: data.height }, uCtrl: { value: data.ctrl }, uCrop: data.crop, uCropBox: data.cropBox,
     uTerr: { value: new THREE.Vector3(terr.extent, terr.res, terr.n) },
     uScale: { value: LAYER_SCALE.map((s) => 1 / s) },
   };
@@ -174,6 +180,14 @@ float hblend(float ha, float hb, float w) {
     alb *= 1.0 + (m3.r - 0.5) * 0.35 * veg + (m2.a - 0.5) * 0.2;
     // meadows a touch less saturated than the raw texture: reads less like a lawn under the graded sun
     alb = mix(alb, vec3(dot(alb, vec3(0.3, 0.59, 0.11))) * vec3(1.12, 1.0, 0.78), 0.34 * veg);
+    vec2 cuv = cropUv(xz);
+    if (cuv.x > 0.0 && cuv.x < 1.0 && cuv.y > 0.0 && cuv.y < 1.0) {
+      vec3 crop = texture(uCrop, cuv).rgb * (1.0 - wDirt * 0.9) * (1.0 - burn);
+      float t = 0.7 + 0.6 * cur.a.a + (m3.r - 0.5) * 0.5;
+      alb = mix(alb, vec3(0.115, 0.064, 0.034) * t, smoothstep(0.1, 0.6, crop.r) * 0.96);
+      alb = mix(alb, vec3(0.12, 0.215, 0.03) * t, smoothstep(0.1, 0.6, crop.g) * 0.92);
+      alb = mix(alb, vec3(0.40, 0.275, 0.085) * t, smoothstep(0.1, 0.7, crop.b) * 0.88);
+    }
     // churned earth dries lighter on top: without this big battlefields turn into black holes
     alb *= 1.0 + 0.4 * wMud;
     // scorch: soot and grey ash

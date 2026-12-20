@@ -6,6 +6,7 @@ import { centroid, formArmy } from '../../core/tactics';
 import { Gear, climbs } from '../../core/siege';
 import { WALL_PARTS, wrapAngle } from '../../core/walls';
 import type { Battle } from './battle';
+import { WALL_R } from './streets';
 
 /** How far each arm goes out of its way for each kind of enemy (distance multiplier; low = keen). */
 const TASTE = [
@@ -75,7 +76,7 @@ export class Captain {
         let dx = fc.x - mc.x, dz = fc.z - mc.z;
         const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
         if (town && w.ring) b.manWalls(keep ? mine.filter((m) => !busy(m)) : mine, { x: dx, z: dz }, (bs, x0, z0, x1, z1) => w.orderLine(bs, x0, z0, x1, z1));
-        else if (town) formArmy(w, mine, town.x + dx * 62, town.z + dz * 62, dx, dz, Math.min(width, 190), false);
+        else if (town) formArmy(w, mine, town.x + dx * b.front, town.z + dz * b.front, dx, dz, Math.min(width, 190), false);
         else formArmy(w, mine, mc.x + dx * 8, mc.z + dz * 8, dx, dz, width, false);
       }
       return;
@@ -89,7 +90,7 @@ export class Captain {
       let best: Battalion | null = null, bs = Infinity;
       for (const f of m.type === UT.Cav && foes[0] !== runners[0] ? [...foes, ...runners] : foes) {
         if (defend && w.ring && !w.ring.open && m.inside && !f.inside) continue; // let them come: the walls are ours
-        if (defend && town && Math.hypot(f.cx - town.x, f.cz - town.z) > 150) continue;
+        if (defend && town && Math.hypot(f.cx - town.x, f.cz - town.z) > WALL_R + 45) continue;
         let s = Math.hypot(f.cx - m.cx, f.cz - m.cz) * TASTE[m.type][f.type];
         if (m.type === UT.Cav && f.melee >= 0) s *= 0.75; // already pinned: hit it from behind
         if (s < bs) { bs = s; best = f; }
@@ -117,7 +118,7 @@ export class Captain {
     for (const d of r.docks) {
       if (d.team === this.side || mine.some((m) => (m.aloft || m.post === m.post) && m.type !== UT.Archer && Math.abs(wrapAngle(m.post - d.a)) * r.r < Math.max(12, m.frontage / 2))) continue;
       const m = mine.filter((q) => climbs(q) && q.type !== UT.Archer && q.melee < 0 && ready(q, 8)).sort((p, q) => arc(d.a, p) + (p.aloft ? 0 : 45) - arc(d.a, q) - (q.aloft ? 0 : 45))[0];
-      if (m && arc(d.a, m) < 190 && w.orderPost(m, d.a)) this.moved.set(m.id, t);
+      if (m && arc(d.a, m) < 280 && w.orderPost(m, d.a)) this.moved.set(m.id, t);
     }
     for (const m of mine) if (m.aloft && m.melee < 0) {
       if (lost && m.type !== UT.Archer && ready(m, 10) && !r.docks.some((d) => arc(d.a, m) < 40)) {

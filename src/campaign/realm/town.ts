@@ -34,11 +34,11 @@ export const WORKS: { type: number; name: string; pop: number; days: number }[] 
   { type: BT.Barracks, name: 'a barracks', pop: 700, days: 4 },
   { type: BT.Farm, name: 'a farm', pop: 900, days: 2.5 },
   { type: BT.Range, name: 'an archery range', pop: 1150, days: 3.5 },
+  { type: CHURCH, name: 'a church', pop: 1350, days: 8 },
   { type: MARKET, name: 'a market', pop: 1500, days: 3 },
   { type: BT.PikeHall, name: 'a pike hall', pop: 1800, days: 4 },
   { type: BT.Farm, name: 'a farm', pop: 2050, days: 2.5 },
   { type: BT.Stable, name: 'stables', pop: 2400, days: 4 },
-  { type: CHURCH, name: 'a church', pop: 2800, days: 8 },
   { type: BT.Farm, name: 'a farm', pop: 3200, days: 2.5 },
   { type: BT.Workshop, name: 'a siege workshop', pop: 3800, days: 5 },
   { type: BT.Farm, name: 'a farm', pop: 4400, days: 2.5 },
@@ -54,7 +54,7 @@ const NEEDS: Partial<Record<number, number>> = { [UT.Sword]: BT.Barracks, [UT.Ar
 /** Damage, by what was hit: h house, w work, t tower, p piece of wall, k keep (then its number). `v` of it stands; `down`: it collapsed and has to be built anew. */
 export type Harm = Record<string, { v: number; down: boolean }>;
 /** How far a town has come; enough to draw it. */
-export interface Built { homes: number; works: number; towers: number; towerWork: number; wall: number; pop: number; harm?: Harm; mending?: string[]; }
+export interface Built { homes: number; works: number; towers: number; towerWork: number; wall: number; pop: number; harm?: Harm; mending?: string[]; /** Only some places have one. */ castle?: boolean; }
 /** Days a crew takes to put each kind of thing up again, and the order things are seen to. */
 const MEND: Record<string, number> = { p: 1.6, k: 3, t: 2, w: 1.8, h: 0.8 }, FIRST = 'pktwh';
 
@@ -114,6 +114,7 @@ export class Town implements Built {
   get x() { return this.def.x; }
   get z() { return this.def.z; }
   get name() { return this.def.name; }
+  get castle() { return this.def.kind !== 'town'; }
   get walls() { return this.wall >= 1; }
   /** Walls all the way round: nobody just walks in. */
   get fort() { return this.walls && !Object.keys(this.harm).some((k) => k[0] === 'p' && this.harm[k].down); }

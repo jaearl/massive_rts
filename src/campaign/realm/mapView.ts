@@ -484,22 +484,24 @@ export class MapView {
       const bm = this.towns[BASE];
       bm.setMatrixAt(bm.count, this.m4.compose(this.v.set(t.x, y - 0.9 * s, t.z), this.q.identity(), this.s.set(R * 1.2 * s, s, R * 1.2 * s)));
       (bm.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(bm.count++, this.c.r, this.c.g, this.c.b);
-      const ks = cap ? 1 : 0.5 + Math.min(0.2, t.pop / 40000);
-      put(KEEP, 0, 0, 0, ks, ks);
+      const ks = t.castle ? (cap ? 1 : 0.66) : 0.2, cw = WORKS.findIndex((q) => q.type === CHURCH), church = Math.max(0, Math.min(1, t.works - cw));
+      // a castle stands at the edge; the church is the middle of the place
+      const ca = 2.3, cd = R * 0.6;
+      if (t.castle) put(KEEP, Math.sin(ca) * cd, Math.cos(ca) * cd, ca, ks, ks);
+      if (church > 0 || !t.castle) put(CHURCH_M, 0, 0, 0.5, 0.8 + 0.3 * church, 0.65 + 0.5 * church);
       // a house on the map for every five or so in the town; the newest is still going up
       const n = Math.min(MAP_HOUSES, 2 + t.homes / (cap ? 5.4 : 5)), full = cap ? 58 : 34;
       for (let k = 0; k < n; k++) {
-        const a = k * 2.39996 + i, d = 2.7 * (ks + 0.25) + (R - 1.7 - 2.7 * (ks + 0.25)) * Math.sqrt(k / full), up = Math.min(1, n - k);
+        const a = k * 2.39996 + i, d = 2.1 + (R - 3.8) * Math.sqrt(k / full), up = Math.min(1, n - k);
+        if (t.castle && Math.hypot(Math.sin(a) * d - Math.sin(ca) * cd, Math.cos(a) * d - Math.cos(ca) * cd) < 3.2 * ks + 0.5) continue;
         put(HOUSE, Math.sin(a) * d, Math.cos(a) * d, (k * 1.7) % 3.1, 0.86, 0.86 * up, k % 3 === i % 3 ? 0x9c7a4a : 0x8a5a3c);
       }
-      const cw = WORKS.findIndex((q) => q.type === CHURCH), church = Math.min(1, t.works - cw);
-      if (church > 0) put(CHURCH_M, 0, ks * 3.9, 0, 0.95, 0.95 * church);
       for (let k = 0; k < t.wall * WALL_N - 0.01; k++) {
         const a = (k / WALL_N) * Math.PI * 2 + 0.3, a1 = a + (Math.PI * 2) / WALL_N, q = R / 7.4;
         // the stretch runs from this tower towards the next one
         put(WALL, Math.cos(a) * R, Math.sin(a) * R, Math.atan2(-(Math.sin(a1) - Math.sin(a)), Math.cos(a1) - Math.cos(a)), q, q * Math.min(1, t.wall * WALL_N - k));
       }
-      flag(t.x, y + 0.2 + 7 * ks * s, t.z, s * 0.75, t.owner, i);
+      flag(t.x, y + (cap ? 5.6 : 4.4) * s, t.z, s * 0.75, t.owner, i);
     });
     for (const m of this.towns) { m.instanceMatrix.needsUpdate = true; (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).needsUpdate = true; }
 

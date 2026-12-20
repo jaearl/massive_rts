@@ -4,7 +4,7 @@ import type { Dock } from './siege';
 
 export interface RingPart { id: number; alive: boolean; type: number; x: number; z: number; }
 
-export const WALL_PARTS = 28;
+export const WALL_PARTS = 44;
 const STEP = (Math.PI * 2) / WALL_PARTS;
 export const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 

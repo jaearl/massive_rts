@@ -4,7 +4,7 @@ import { L } from '../../looks/realistic/menTextures';
 import { PartBuilder, PartOpts, Rig, V3 } from '../../looks/realistic/menBuilder';
 import { rng } from '../../core/terrain';
 import { WALL_PARTS } from '../../core/walls';
-import { WALL_R } from './battle';
+import { WALL_R } from './streets';
 
 /** Length of one piece along the wall. */
 export const PIECE = 2 * WALL_R * Math.tan(Math.PI / WALL_PARTS);
@@ -87,22 +87,5 @@ export function rubbleGeo() {
     const x = (r() * 2 - 1) * (H - 1), z = (r() + r() - 1) * 5, s = 0.35 + r() * 0.75, pile = Math.max(0, 0.7 - Math.abs(z) * 0.2) * (0.4 + Math.abs(x) / H);
     b.box(s * 1.3, s * 0.8, s, stone(k % 3 ? STONE : DARK, [x, pile * r() + 0.15, z], [r() * 0.9, r() * 6, r() * 0.9]));
   }
-  return b.build();
-}
-
-/** One cottage: plaster and timber under thatch, door to +z. */
-export function cottageGeo() {
-  const b = new PartBuilder(Rig.Static), beam = (pos: V3): PartOpts => ({ c: 0x4a3524, m: L.Wood, pos });
-  b.box(4.2, 0.4, 3.2, { c: DARK, m: L.Rubble, uv: 1.6, pos: [0, 0.15, 0] });
-  b.box(3.8, 2.1, 2.8, { c: 0xcdbd9c, m: L.Plaster, uv: 2.5, pos: [0, 1.35, 0] });
-  b.gable(3.8, 1.6, 2.8, { c: 0xcdbd9c, m: L.Plaster, uv: 2.5, pos: [0, 2.4, 0] });
-  for (const x of [-1.92, 0.5, 1.92]) for (const z of [-1.42, 1.42]) b.box(0.16, 2.1, 0.12, beam([x, 1.35, z]));
-  for (const z of [-1.42, 1.42]) { b.box(4, 0.14, 0.12, beam([0, 2.36, z])); b.box(4, 0.1, 0.1, beam([0, 1.4, z])); }
-  const a = Math.atan2(1.6, 1.4), len = Math.hypot(1.6, 1.4) + 0.55;
-  for (const s of [-1, 1]) b.box(4.5, 0.32, len, { c: 0xa08a58, m: L.Thatch, uv: 1.6, pos: [0, 3.15, s * 0.92], rot: [s * a, 0, 0] });
-  b.box(4.5, 0.2, 0.4, { c: 0x8a744a, m: L.Thatch, uv: 1.6, pos: [0, 4.05, 0] });
-  b.box(0.85, 1.6, 0.1, { c: OAK, m: L.Planks, uv: 1, pos: [-0.7, 1.15, 1.46] });
-  b.box(0.55, 0.5, 0.08, { c: 0x1c1510, m: L.Flat, pos: [1.2, 1.65, 1.44] });
-  b.box(0.7, 1.6, 0.7, { c: DARK, m: L.Rubble, uv: 1.4, pos: [1.2, 3.9, -0.6] });
   return b.build();
 }

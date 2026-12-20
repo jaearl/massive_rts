@@ -40,7 +40,7 @@ function* fill(t: Terrain, s: FieldSpec): Generator<void> {
     const river = P.river < 22;
     const rd = P.riverDir;
     // the river runs where it does on the map; keep it off the town and between the lines
-    const off = s.town ? 125 : 10;
+    const off = s.town ? 195 : 10;
     const rside = s.town && (-rd.z * s.town.x + rd.x * s.town.z) > 0 ? -1 : 1;
     const wood = 0.62 - Math.min(0.22, P.forest * 0.34);
     for (let j = 0; j < c; j++) {
@@ -68,8 +68,8 @@ function* fill(t: Terrain, s: FieldSpec): Generator<void> {
       }
       if (P.coast > 0.1 && !s.town) h -= smooth(HALF - 70, HALF, z) * (h + 4);
       if (s.town) {
-        const d = Math.hypot(x - s.town.x, z - s.town.z), k = smooth(150, 105, d);
-        h += (2 - h) * k; f -= smooth(165, 110, d) * 2;
+        const d = Math.hypot(x - s.town.x, z - s.town.z), k = smooth(240, 160, d);
+        h += (2 - h) * k; f -= smooth(235, 165, d) * 2 + smooth(345, 250, d) * 0.75; // cleared for fields
       }
       if (h > 22) f *= 0.4;
       h -= smooth(t.extent - 14, t.extent, edge) * (h + 6);

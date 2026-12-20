@@ -16,7 +16,7 @@ export function waterMaterial(tex: LandTextures, data: LandData, ground: GroundU
     depthWrite: false,
     fog: true,
     uniforms: Object.assign(THREE.UniformsUtils.clone(THREE.UniformsLib.fog), {
-      uWN: { value: tex.waterNormal }, uNoise: { value: tex.noise }, uHeight: { value: data.height }, uCtrl: { value: data.ctrl },
+      uWN: { value: tex.waterNormal }, uNoise: { value: tex.noise }, uHeight: { value: data.height }, uCtrl: { value: data.ctrl }, uCrop: data.crop, uCropBox: data.cropBox,
       uTerr: { value: new THREE.Vector3(terr.extent, terr.res, terr.n) },
       uTime: { value: 0 }, uLevel: { value: terr.waterLevel }, uSun: { value: sunDir },
       uInk: { value: color }, uTable: ground.uTable,

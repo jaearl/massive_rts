@@ -652,7 +652,11 @@ export class Soldiers {
     }
     // keep soldiers out of buildings (checked per formation, only near buildings)
     const solid: { x: number; z: number; radius: number }[] = this.sim.buildings.filter((bl) => bl.alive && bl.type < BT.Wall);
-    if (this.sim.obstacles.length) for (const o of this.sim.obstacles) if (o.radius > 0) solid.push(o);
+    if (this.sim.obstacles.length) for (const o of this.sim.obstacles) if (o.radius > 0) {
+      if (!o.long) { solid.push(o); continue; }
+      const n = Math.max(2, Math.round(o.long / o.radius / 1.5)), yaw = o.yaw + (o.turned ? Math.PI / 2 : 0), cx = Math.cos(yaw), cz = -Math.sin(yaw), L = o.long - o.radius * 2;
+      for (let k = 0; k < n; k++) { const u = (k / (n - 1) - 0.5) * L; solid.push({ x: o.x + cx * u, z: o.z + cz * u, radius: o.radius }); }
+    }
     for (const bl of solid) {
       const Rb = bl.radius + 0.4;
       for (const f of frames) {

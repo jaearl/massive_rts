@@ -255,7 +255,11 @@ export class Building {
     this.maxHp = BUILDING_STATS[type].hp * hpMul;
     this.hp = this.maxHp * 0.25;
   }
-  get radius() { return BUILDING_STATS[this.type].radius; }
+  /** Built this many times bigger than usual. */
+  size = 1;
+  /** The main building of a place without a castle: how far its church has come (-1: it is a keep). */
+  look = -1;
+  get radius() { return BUILDING_STATS[this.type].radius * this.size; }
   get done() { return this.progress >= 1; }
 }
 
@@ -276,8 +280,8 @@ export interface Obstacle {
   team?: number;
   /** Being rebuilt from rubble, or patched up, this far (the renderer's business). */
   mend?: number;
-  /** Which of the models for its kind. */
-  look?: number;
+  /** Which of the models for its kind; how long it is across its front (it gets in the way along all of that). */
+  look?: number; long?: number; deep?: number; /** Its long side runs back from the street. */ turned?: boolean;
 }
 
 export class Builder {
@@ -348,6 +352,8 @@ export class Sim {
   crews: { x: number; z: number; r: number; h?: number }[] = [];
   /** Ground worn bare by feet and wheels: how wide and how badly (for the renderer). */
   trod: { x: number; z: number; r: number; k: number }[] = [];
+  /** Tilled land: strips `w` wide side by side, `d` long. 0 ploughed, 1 green, 2 ripe (for the renderer). */
+  crops: { x: number; z: number; yaw: number; w: number; d: number; crop: number }[] = [];
   docked = 0;
   /** Missiles on their way to houses; what collapsed and what else happened since somebody last looked. */
   thrown: { t: number; o: Obstacle; dmg: number; fire: number }[] = [];

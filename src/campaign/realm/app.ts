@@ -97,7 +97,7 @@ export class App {
   load() {
     const units = Array.from({ length: UNIT_TYPE_COUNT }, (_, t) => newUnit(t, 0.4));
     const b = new Battle({
-      id: -1, seed: 5, place: this.campaign.realm.place(290, 455), title: '', defender: 1, assault: true, built: { homes: 110, works: 10.5, towers: 3, towerWork: 0.5, wall: 0.8, pop: 5000 },
+      id: -1, seed: 5, place: this.campaign.realm.place(290, 455), title: '', defender: 1, assault: true, built: { homes: 110, works: 10.5, towers: 3, towerWork: 0.5, wall: 0.8, pop: 5000, castle: true },
       forces: [[{ id: 0, name: '', units, from: { x: 1, z: 0 } }], [{ id: 1, name: '', units, from: { x: -1, z: 0 } }]],
     });
     const v = new Soldiers(b.sim);
@@ -395,11 +395,11 @@ export class App {
     this.fieldBox.style.visibility = 'visible';
     const c = centroid(b.sim.batList.filter((q) => q.team === Math.max(0, my))), e = b.town ?? centroid(b.sim.batList.filter((q) => q.team !== Math.max(0, my)));
     const v = b.spec.visit;
-    this.aim = b.spec.siege ? { x: o.x + v!.x * 138, z: o.z + v!.z * 138 } : v ? (b.town ? { x: o.x + v.x * 35, z: o.z + v.z * 35 } : c) : { x: c.x * 0.57 + e.x * 0.43, z: c.z * 0.57 + e.z * 0.43 };
+    this.aim = b.spec.siege ? { x: o.x + v!.x * 190, z: o.z + v!.z * 190 } : v ? (b.town ? { x: o.x + v.x * 35, z: o.z + v.z * 35 } : c) : { x: c.x * 0.57 + e.x * 0.43, z: c.z * 0.57 + e.z * 0.43 };
     const h = this.hinge(s);
     f.x = h.o.x + (this.mx - h.s.x) * U; f.z = h.o.z + (this.mz - h.s.z) * U;
     this.pace = 1; f.pitch = PITCH;
-    f.yaw = this.yaw; f.dist = mapDist(this.zoom) * U; f.goal = v && !b.town ? 190 : v ? 290 : 345; this.settle = 2.8;
+    f.yaw = this.yaw; f.dist = mapDist(this.zoom) * U; f.goal = v && !b.town ? 190 : v ? (b.sim.ring ? 340 : 235) : 345; this.settle = 2.8;
     if (s.eye) { this.aim = { x: s.eye.x, z: s.eye.z }; f.goal = s.eye.dist; } // back to where we were looking
     this.march = null;
     s.hold = Math.min(s.hold, 1);

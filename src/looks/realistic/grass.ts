@@ -56,7 +56,7 @@ export class Grass {
     this.geo.setAttribute('iChunk', this.chunks);
     this.geo.instanceCount = 0;
     this.uniforms = {
-      uAlb: { value: tex.albedo }, uNoise: { value: tex.noise }, uHeight: { value: data.height }, uCtrl: { value: data.ctrl },
+      uAlb: { value: tex.albedo }, uNoise: { value: tex.noise }, uHeight: { value: data.height }, uCtrl: { value: data.ctrl }, uCrop: data.crop, uCropBox: data.cropBox,
       uTerr: { value: new THREE.Vector3(terr.extent, terr.res, terr.n) },
       uTime: { value: 0 }, uCamPos: { value: new THREE.Vector3() }, uFade: { value: new THREE.Vector2(FADE_START, FADE_END) },
       uWx, uSG: { value: 1 / LAYER_SCALE[0] }, uSD: { value: 1 / LAYER_SCALE[1] },
@@ -92,6 +92,12 @@ ${LAND_GLSL}
   float fade = 1.0 - smoothstep(uFade.x, uFade.y, camD);
   float keep = step(aRnd.x, dens * 1.15 - 0.05);
   float hgt = (0.22 + 0.28 * m2.g + 0.12 * aRnd.x) * (1.0 - 0.45 * wDry) * keep * fade * (1.0 - uTable) * clamp(dens * 1.5, 0.0, 1.0);
+  vec2 cuv = cropUv(rootXZ);
+  vec3 crop = cuv.x > 0.0 && cuv.x < 1.0 && cuv.y > 0.0 && cuv.y < 1.0 ? smoothstep(0.35, 0.65, textureLod(uCrop, cuv, 0.0).rgb) * (1.0 - clamp(bare * 1.3, 0.0, 1.0)) : vec3(0.0);
+  // corn stands knee-high and even, young crops low, plough land bare
+  hgt = mix(hgt, 0.0, crop.r);
+  hgt = mix(hgt, (0.3 + 0.1 * aRnd.x) * fade * (1.0 - uTable), crop.g);
+  hgt = mix(hgt, (0.7 + 0.16 * aRnd.x) * fade * (1.0 - uTable), crop.b);
   vec3 transformed = position * vec3(1.0, hgt, 1.0);
   transformed.xz *= mix(0.6, 1.0, fade) * (hgt > 0.0 ? 1.0 : 0.0);
   // wind: slow swell plus gusts rolling across the field, bend grows with the square of the height
@@ -107,6 +113,8 @@ ${LAND_GLSL}
   vec3 bc = mix(cg, cd, wDry) * (0.86 + 0.28 * m1.g);
   bc = mix(bc, bc * vec3(1.08, 1.0, 0.8), (m2.r - 0.5) * 0.6);
   bc = mix(bc, vec3(dot(bc, vec3(0.3, 0.59, 0.11))) * vec3(1.12, 1.0, 0.78), 0.34 + 0.2 * uWx) * (1.0 - 0.1 * uWx);
+  bc = mix(bc, vec3(0.12, 0.24, 0.03), crop.g * 0.85);
+  bc = mix(bc, vec3(0.44, 0.30, 0.09), crop.b);
   vColor = bc * mix(0.55, 1.45, y) * (0.8 + 0.4 * aRnd.y) * mix(1.0, 1.15, ga.a);
 `)
         .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);');

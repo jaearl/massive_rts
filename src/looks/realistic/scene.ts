@@ -492,6 +492,9 @@ export class RealisticScene extends Scene3D {
   }
 
   /** Set lights, sky, haze and tints for a weather blend W (0 clear .. 1 grey). */
+  /** How much bigger than usual a building is drawn (0: somebody else draws it). */
+  protected bigness(_b: { type: number; team: number; size: number }) { return 1; }
+
   protected applyLight(W: number) {
     const k = smooth(0, 1, W);
     const A = CLEAR, B = GREY, c = this.tmpC;
@@ -672,11 +675,13 @@ export class RealisticScene extends Scene3D {
       if (!b.alive && !this.cut) continue;
       const m = this.bldMeshes[b.type];
       if (!m) continue; // town walls are drawn by the campaign's own scene
+      const big = this.bigness(b);
+      if (!big) continue;
       const k = bc[b.type]++;
       if (k >= MAX_BLD) continue;
       const p = this.cut ? 1 : 0.25 + 0.75 * b.progress;
       const dmg = this.cut ? 1 : b.hp / b.maxHp;
-      writeYaw(m.instanceMatrix.array as Float32Array, k, b.x, this.heightAt(b.x, b.z) - (1 - dmg) * 1.2, b.z, Math.atan2(b.fx, b.fz), 1, p);
+      writeYaw(m.instanceMatrix.array as Float32Array, k, b.x, this.heightAt(b.x, b.z) - (1 - dmg) * 1.2, b.z, Math.atan2(b.fx, b.fz), big, p * big);
       const c = this.teamCol[b.team];
       const shade = b.done || this.cut ? 1 : 0.55;
       (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, c.r * shade, c.g * shade, c.b * shade);
