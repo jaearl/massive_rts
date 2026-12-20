@@ -1,7 +1,7 @@
 // Client-side soldiers. Purely visual: every player's machine places, animates and removes individual
 // soldiers to match the authoritative battalion state (count, anchor, facing, width, melee contact)
 // and the events from the sim. Nothing here feeds back into the simulation, so none of it is networked.
-import { HALF, TICK, UNIT_STATS } from './config';
+import { BT, HALF, RUN, TICK, UNIT_STATS } from './config';
 import { SpatialGrid } from './grid';
 import type { Battalion, Sim, SimEvent } from './sim';
 
@@ -9,7 +9,7 @@ export interface DeathEvent { x: number; z: number; team: number; type: number; 
 
 const MAXP = 6000;
 
-interface Vis { ax: number; az: number; ang: number; crowded: boolean; settled: boolean; n: number; width: number; }
+interface Vis { ax: number; az: number; ang: number; crowded: boolean; settled: boolean; n: number; width: number; sp: number; }
 
 const PI2 = Math.PI * 2;
 function wrap(a: number) { return a > Math.PI ? a - PI2 : a < -Math.PI ? a + PI2 : a; }
@@ -91,7 +91,7 @@ export class Soldiers {
   /** Show a battalion's soldiers at their slots, already in step, so nobody sees them appear. */
   private place(b: Battalion) {
     const ang = Math.atan2(b.dx, b.dz);
-    this.vis.set(b.id, { ax: b.ax, az: b.az, ang, crowded: false, settled: false, n: 0, width: 0 });
+    this.vis.set(b.id, { ax: b.ax, az: b.az, ang, crowded: false, settled: false, n: 0, width: 0, sp: 0 });
     this.shape.set(b.id, { dx: b.dx, dz: b.dz, width: b.width });
     const n = b.count, w = Math.max(1, Math.min(b.width, n)), rows = Math.ceil(n / w), sp = b.spacing;
     const d = Math.hypot(b.tx - b.ax, b.tz - b.az), mods = this.sim.teams[b.team].mods;
@@ -272,7 +272,7 @@ export class Soldiers {
       if (!list || !list.length) continue;
       const want = Math.atan2(b.dx, b.dz);
       let v = this.vis.get(b.id);
-      if (!v) { v = { ax: b.ax, az: b.az, ang: want, crowded: false, settled: false, n: 0, width: 0 }; this.vis.set(b.id, v); }
+      if (!v) { v = { ax: b.ax, az: b.az, ang: want, crowded: false, settled: false, n: 0, width: 0, sp: 0 }; this.vis.set(b.id, v); }
       const oax = v.ax, oaz = v.az, oang = v.ang;
       if (Math.abs(b.ax - v.ax) + Math.abs(b.az - v.az) > 40) { v.ax = b.ax; v.az = b.az; }
       v.ax += (b.ax - v.ax) * kPos;
@@ -281,9 +281,9 @@ export class Soldiers {
       da = Math.atan2(Math.sin(da), Math.cos(da));
       v.ang = wrap(v.ang + da * kAng);
       // a settled formation whose frame didn't move can skip the per-soldier update entirely
-      const still = Math.abs(v.ax - oax) + Math.abs(v.az - oaz) < 0.002 && Math.abs(v.ang - oang) < 0.0005 && v.n === list.length && v.width === b.width && b.melee < 0;
+      const still = Math.abs(v.ax - oax) + Math.abs(v.az - oaz) < 0.002 && Math.abs(v.ang - oang) < 0.0005 && v.n === list.length && v.width === b.width && v.sp === b.spacing && b.melee < 0;
       if (!still) v.settled = false;
-      v.n = list.length; v.width = b.width;
+      v.n = list.length; v.width = b.width; v.sp = b.spacing;
       v.crowded = false;
       this.maybeReform(b, list, v.ang);
       const fdx = Math.sin(v.ang), fdz = Math.cos(v.ang);
@@ -314,7 +314,7 @@ export class Soldiers {
       const n = list.length;
       const w = Math.max(1, Math.min(b.width, n));
       const rows = Math.ceil(n / w);
-      const sp = st.spacing;
+      const sp = b.spacing;
       const fdx = Math.sin(v.ang), fdz = Math.cos(v.ang);
       const rx = -fdz, rz = fdx;
       const e = b.melee >= 0 ? sim.bats[b.melee] : undefined;
@@ -322,7 +322,9 @@ export class Soldiers {
       if (e) { const dx = e.cx - b.cx, dz = e.cz - b.cz, d = Math.sqrt(dx * dx + dz * dz) || 1; ux = dx / d; uz = dz / d; }
       const target = !e && b.engageBat >= 0; // shooting: the sim already turns the formation to face the target
       const mods = sim.teams[b.team].mods;
-      const spd = st.speed * mods.speed * mods.speedT[b.type] * b.pace;
+      const spd = st.speed * mods.speed * mods.speedT[b.type] * b.pace * (b.run ? RUN.speed : 1);
+      // near town walls every man has to find the opening for himself
+      const ring = sim.ring && Math.abs(Math.hypot(b.cx - sim.ring.x, b.cz - sim.ring.z) - sim.ring.r) < b.radius + 22 ? sim.ring : null;
       const crowded = v.crowded ? 1 : 0;
       for (let k = 0; k < n; k++) {
         const i = list[k];
@@ -341,6 +343,11 @@ export class Soldiers {
           gx += ux * press; gz += uz * press;
           fx = ux; fz = uz;
         }
+        let side = false;
+        if (ring) {
+          side = ring.inside(X[i], Z[i]);
+          if (side !== ring.inside(gx, gz)) { const p = ring.way(b.team, X[i], Z[i], gx, gz, b.pass); gx = p.x; gz = p.z; }
+        }
         // steer toward the slot: speed proportional to distance (no overshoot), velocity eased (no snapping)
         const ex = gx - X[i], ez = gz - Z[i];
         const dist = Math.sqrt(ex * ex + ez * ez);
@@ -352,6 +359,11 @@ export class Soldiers {
         VZ[i] += (wz - VZ[i]) * kVel;
         X[i] += VX[i] * dt;
         Z[i] += VZ[i] * dt;
+        if (ring && ring.inside(X[i], Z[i]) !== side) {
+          // through an opening, or not at all
+          const a = ring.angle(X[i], Z[i]), q = ring.index(a), off = Math.hypot(X[i] - ring.x, Z[i] - ring.z) * Math.sin(a - ring.angleOf(q));
+          if (!ring.passable(q, b.team) || Math.abs(off) > ring.half(q)) { X[i] = this.px[i]; Z[i] = this.pz[i]; }
+        }
         const speed = Math.sqrt(VX[i] * VX[i] + VZ[i] * VZ[i]);
         if (speed > maxV) maxV = speed;
         if (speed > spd * 0.35) this.moving[i] = 1; else if (speed < spd * 0.15) this.moving[i] = 0;
@@ -434,8 +446,9 @@ export class Soldiers {
       }
     }
     // keep soldiers out of buildings (checked per formation, only near buildings)
-    for (const bl of this.sim.buildings) {
-      if (!bl.alive) continue;
+    const solid: { x: number; z: number; radius: number }[] = this.sim.buildings.filter((bl) => bl.alive && bl.type < BT.Wall);
+    if (this.sim.obstacles.length) solid.push(...this.sim.obstacles);
+    for (const bl of solid) {
       const Rb = bl.radius + 0.4;
       for (const f of frames) {
         const dx0 = f.cx - bl.x, dz0 = f.cz - bl.z, rr = f.r + Rb + 2;

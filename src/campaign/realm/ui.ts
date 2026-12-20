@@ -1,9 +1,9 @@
 // Everything in HTML around the map and the battlefield: clock, panels, labels, alerts, battle list, realm inset, help.
-import { UNIT_ICONS, UNIT_NAMES } from '../../core/config';
+import { BT, UNIT_ICONS, UNIT_NAMES } from '../../core/config';
 import { el } from '../../ui/hud';
 import { BAT_SIZE } from './battle';
 import type { App } from './app';
-import { ARMY_COST, Army, BAT_COST, BattleSite, CampaignEvent, MAX_BATS, MAX_TOWERS, TOWER_COST, Town } from './campaign';
+import { ARMY_COST, Army, BAT_COST, BattleSite, CampaignEvent, MAX_BATS, MAX_TOWERS, TOWER_COST, Town, WALL_POP } from './campaign';
 import { BLUE, FACTION_NAMES, NEUTRAL, RED, RH, RW } from './map';
 
 const num = (n: number) => Math.round(n).toLocaleString('en');
@@ -22,7 +22,7 @@ export class RealmUI {
   private townL: HTMLElement[]; private armyL = new Map<number, HTMLElement>(); private swords = new Map<number, HTMLElement>(); private rows = new Map<number, HTMLElement>();
   private hintT = 0; private slow = 0; private needle: HTMLElement | null = null; private hands: HTMLElement[] = []; private ang = [0, 0];
   private big: HTMLElement; private small: HTMLElement; private brakeEl: HTMLElement; private ended = false;
-  private speedBox: HTMLElement | null = null; private speedNow: (() => void) | null = null;
+  private speedNow: (() => void) | null = null;
 
   constructor(private app: App) {
     const P = app.policy;
@@ -37,10 +37,10 @@ export class RealmUI {
     const tx = el('div', 'rrate', this.clock);
     this.big = el('b', '', tx); this.small = el('span', '', tx);
     if (P.speeds) {
-      const box = this.speedBox = el('span', 'rspeed', top);
+      const box = el('span', 'rspeed', top);
       const step = (by: number, label: string, title: string) => { const b = el('button', '', box, label); b.title = title; b.onclick = () => { app.changeSpeed(by); b.blur(); }; return b; };
-      const down = step(-1, '−', 'Slower map (− key)'), val = el('b', '', box), up = step(1, '+', 'Faster map (+ key)');
-      this.speedNow = () => { setText(val, `${app.speed}×`); down.disabled = app.speed === P.speeds![0]; up.disabled = app.speed === P.speeds!.at(-1); };
+      const down = step(-1, '−', 'Slower (− key)'), val = el('b', '', box), up = step(1, '+', 'Faster (+ key)');
+      this.speedNow = () => { const inB = app.mode === 'battle', l = inB ? P.paces! : P.speeds!, v = inB ? app.pace : app.speed; setText(val, `${v}×`); down.disabled = v === l[0]; up.disabled = v === l.at(-1); };
     }
     this.gold = el('span', 'rgold', top); this.towns = el('span', 'rtowns', top);
     this.pause = el('button', '', top, 'Pause <kbd>P</kbd>');
@@ -78,8 +78,8 @@ export class RealmUI {
       <div class="cols"><div><h2>The war</h2>
       <p>You are <b class="blue">House Merrow</b>. Take <b class="redf">Korvath</b>, the seat of House Tarrock in the north-east, before they take Merrowgate. Towns pay gold and give recruits.</p>
       <p>Two armies are ready. <b>Send one to Fernby or Oxenholt</b> and your first battle is half a minute away.</p>${P.tips.map((t) => `<p>${t}</p>`).join('')}</div>
-      <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it</li><li><b>Scroll in on crossed swords</b> to go down to the battle; scroll out to come back (or <kbd>B</kbd> / <kbd>M</kbd>)</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>P</kbd> pause</li></ul>
-      <h2>In battle</h2><ul><li><b>Drag a box</b> or click to select battalions, <kbd>Ctrl+A</kbd> = all</li><li>Hold <kbd>Space</kbd> to see where every unit is ordered to stand</li><li><b>Right-click</b> to move, <b>right-drag</b> a line to set the front; hold <kbd>Ctrl</kbd> to attack on the way</li><li><kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> stance: aggressive, hold, skirmish</li></ul></div></div>`;
+      <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it</li><li><b>Scroll in</b> on a battle, a town or an army (or <b>double-click</b> it) to go down to it; scroll out to come back (<kbd>M</kbd>)</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>P</kbd> pause</li></ul>
+      <h2>In battle</h2><ul><li><b>Right-click</b> to march, <b>right-click an enemy</b> to attack, twice to <b>run</b>; <b>right-drag</b> to draw the line</li><li><b>Click</b> or <b>drag a box</b> to select, <kbd>Ctrl</kbd> adds, double-click = all of a kind, <kbd>Ctrl+A</kbd> = all, <kbd>Ctrl+1</kbd>…<kbd>9</kbd> groups</li><li><kbd>Alt</kbd>+right-drag moves a formation as it stands; hold <kbd>Space</kbd> to see all placements</li><li><kbd>⌫</kbd> halt, <kbd>R</kbd> run, <kbd>G</kbd> guard, <kbd>F</kbd> fire at will, <kbd>L</kbd> loose, <kbd>K</kbd> skirmish; <b>middle-drag</b> turns and tilts the view</li><li>Orders can be given while paused. Gates fall to any foot, walls only to catapults</li></ul></div></div>`;
     this.startBtn = el('button', 'go', box, 'Mustering the armies…') as HTMLButtonElement;
     this.startBtn.disabled = true;
     this.startBtn.onclick = () => this.closeHelp();
@@ -124,7 +124,6 @@ export class RealmUI {
     this.panel.classList.toggle('away', inB || tr);
     for (const e of [this.bar, this.bottom, this.insetBox]) e.classList.toggle('hidden', !inB || tr);
     this.root.classList.toggle('inbattle', inB);
-    this.speedBox?.classList.toggle('hidden', inB); // a battle is always in real time
     if (!inB || !a.watch?.battle.over) this.result.classList.add('hidden');
     if (inB && a.watch) this.battleBar(a.watch);
     if (!tr) this.selection();
@@ -135,10 +134,10 @@ export class RealmUI {
   private cap!: HTMLElement; private str!: HTMLElement[]; private bmsg!: HTMLElement;
   private orders: HTMLElement[] = [];
   private battleBar(s: BattleSite) {
-    const a = this.app, my = s.sideOf(BLUE), b = this.bar;
+    const a = this.app, my = s.visit ? -1 : s.sideOf(BLUE), b = this.bar;
     b.innerHTML = '';
-    el('div', 'btitle', b, `<b>${s.title}</b> <span>${s.battle.ground}</span>`);
-    const row = el('div', 'bstr', b);
+    el('div', 'btitle', b, `<b>${s.title}</b> <span>${s.visit && s.town ? '' : s.battle.ground}</span>`);
+    const row = el('div', s.visit ? 'bstr hidden' : 'bstr', b);
     this.str = [el('div', cls(s.factions[0]), row), el('div', cls(s.factions[1]), row)];
     this.bmsg = el('div', 'bmsg', b);
     const btn = el('div', 'bbtn', b);
@@ -174,7 +173,7 @@ export class RealmUI {
       el('button', '', r, 'Halt <kbd>H</kbd>').onclick = () => c.halt(o);
       const m = el('button', 'merge', r, 'Join armies');
       m.onclick = () => { const b = this.partner(o); if (b && c.merge(o, b)) { this.fill(); this.hint(`${b.name}'s men join ${o.name}.`); } };
-      el('button', '', r, 'Zoom to').onclick = () => a.focus(o.x, o.z, 0.82);
+      el('button', '', r, 'Go down to them <kbd>Enter</kbd>').onclick = () => a.enter(o);
     } else {
       el('div', `pname ${cls(o.owner)}`, p, o.name);
       el('div', 'muted pline', p, o.def.about);
@@ -191,9 +190,13 @@ export class RealmUI {
         const tw = el('button', 'tower', r, `Add a tower · ${TOWER_COST} g`);
         tw.onclick = () => { const why = c.towerBlocker(o, BLUE); if (why) this.hint(`Cannot build: ${why}.`); else c.buildTower(o, BLUE); this.fill(); };
       } else el('div', 'muted small', p, 'Select an army, then right-click the town to attack it.');
+      el('button', '', el('div', 'prow', p), 'Visit the town <kbd>Enter</kbd>').onclick = () => a.enter(o);
     }
     this.fill();
   }
+
+  /** Townspeople and their walls, in words. */
+  private people(t: Town) { return `${num(t.pop)} people, ${t.walls ? 'walled' : t.walling ? `walls ${Math.round(t.work * 100)}% built` : `walls at ${num(WALL_POP)}`}`; }
 
   private partner(o: Army) { return this.app.campaign.armiesOf(BLUE).find((b) => b !== o && Math.hypot(b.x - o.x, b.z - o.z) < 26 && b.units.length + o.units.length <= MAX_BATS && !this.app.campaign.blocker(b)); }
 
@@ -220,7 +223,7 @@ export class RealmUI {
       if (Q('.hwhy')) setText(Q('.hwhy')!, why && !why.startsWith('needs') ? why[0].toUpperCase() + why.slice(1) + '.' : t ? `${Math.floor(t.levies)} battalions can be raised at ${t.name}.` : '');
       Q('.merge')?.classList.toggle('hidden', !this.partner(o));
     } else {
-      setText(Q('.pline')!, `${o.def.about}. ${o.owner === NEUTRAL ? 'Answers to nobody.' : FACTION_NAMES[o.owner] + '.'} ${num(o.men)} men, ${o.towers} of ${MAX_TOWERS} towers, ${o.income.toFixed(0)} gold a day${o.owner === BLUE ? `, ${Math.floor(o.levies)} battalions of recruits` : ''}`);
+      setText(Q('.pline')!, `${o.def.about}. ${o.owner === NEUTRAL ? 'Answers to nobody.' : FACTION_NAMES[o.owner] + '.'} ${this.people(o)}. ${num(o.men)} men, ${o.towers} of ${MAX_TOWERS} towers, ${o.income.toFixed(0)} gold a day${o.owner === BLUE ? `, ${Math.floor(o.levies)} battalions of recruits` : ''}`);
       Q('.taxes')?.classList.toggle('active', o.focus === 'taxes'); Q('.levies')?.classList.toggle('active', o.focus === 'levies');
       Q('.raise')?.classList.toggle('locked', !!c.raiseBlocker(o, BLUE)); Q('.tower')?.classList.toggle('locked', !!c.towerBlocker(o, BLUE));
     }
@@ -260,15 +263,29 @@ export class RealmUI {
   private battleNow() {
     const a = this.app, s = a.watch;
     if (!s || !this.str) return;
+    if (s.visit) {
+      const t = s.town, q = t ? null : a.campaign.army(s.armies[0][0]), g = q?.goal;
+      setHtml(this.bmsg, t ? this.people(t) : !q ? '' : `${num(q.men)} men, ${q.state === 'idle' ? 'encamped' : `on the march${g ? ` to ${g.kind === 'town' ? a.campaign.towns[g.id].name : 'the field'}, ${a.campaign.eta(q).toFixed(1)} days to go` : ''}`}`);
+      return;
+    }
     const b = s.battle, st = [b.strengthOf(0), b.strengthOf(1)], sum = st[0] + st[1] || 1;
     this.str.forEach((e, i) => { e.style.width = `${(st[i] / sum) * 100}%`; setText(e, num(b.menOf(i))); });
     const my = s.sideOf(BLUE), cap = my >= 0 && b.captains[my].enabled;
     const coming = my >= 0 ? a.campaign.armiesOf(BLUE).filter((q) => q.state === 'march' && q.goal && Math.hypot(q.goal.x - s.x, q.goal.z - s.z) < 22) : [];
     const foes = my >= 0 ? a.campaign.armiesOf(RED).filter((q) => q.state === 'march' && q.goal && s.sideOf(RED) >= 0 && Math.hypot(q.goal.x - s.x, q.goal.z - s.z) < 22) : [];
     const line = (q: Army) => { const days = a.campaign.etaBattle(q), sec = days / Math.max(1e-9, a.rate.days); return `${q.name} is ${days.toFixed(1)} days away${sec < 600 ? ` (about ${Math.ceil(sec)} s)` : ''}`; };
-    setHtml(this.bmsg, b.over ? 'The field is decided.' : s.hold > 0 ? 'The armies are drawing up…' : b.sides[0].routing || b.sides[1].routing ? (b.sides[Math.max(0, my)].routing ? 'We are falling back' : 'They are running!') : my < 0 ? 'You are watching someone else\'s battle' : [...coming.map((q) => `<span class="blue">${line(q)}</span>`), ...foes.map((q) => `<span class="redf">${line(q)}</span>`)].join('<br>') || (cap ? 'Your captain commands' : 'You command'));
+    setHtml(this.bmsg, b.over ? 'The field is decided.' : s.hold > 0 ? 'The armies are drawing up…' : b.sides[0].routing || b.sides[1].routing ? (b.sides[Math.max(0, my)].routing ? 'We are falling back' : 'They are running!') : my < 0 ? 'You are watching someone else\'s battle' : [...coming.map((q) => `<span class="blue">${line(q)}</span>`), ...foes.map((q) => `<span class="redf">${line(q)}</span>`)].join('<br>') || (this.gates(s) || (cap ? 'Your captain commands' : 'You command')));
     if (b.over) for (const o of this.orders) o.remove();
     if (my >= 0) { setHtml(this.cap, cap ? 'Take command' : 'Leave it to the captain'); this.cap.classList.toggle('active', cap); }
+  }
+
+  /** How the gates are holding, once somebody is at them. */
+  private gates(s: BattleSite) {
+    const r = s.battle.sim.ring;
+    if (!r || r.open) return '';
+    if (r.breaches) return 'The walls are breached';
+    const worst = Math.min(...s.battle.sim.buildings.filter((q) => q.type >= BT.Wall).map((q) => q.hp / q.maxHp));
+    return worst < 0.995 ? `The defences hold: ${Math.round(worst * 100)}%` : '';
   }
 
   /** Every battle under way, with a button to jump to it. */
@@ -303,7 +320,7 @@ export class RealmUI {
     const a = this.app, c = a.campaign, M = a.map, S = M.scale;
     c.towns.forEach((t, i) => {
       const e = this.townL[i];
-      const k = `tl ${cls(t.owner)} ${t.def.kind}${a.selTown === t ? ' sel' : ''}`;
+      const k = `tl ${cls(t.owner)} ${t.def.kind}${a.selTown === t ? ' sel' : ''}${a.over === t ? ' over' : ''}`;
       if (e.className !== k) e.className = k;
       setText(e.lastElementChild as HTMLElement, `${num(t.men)}${t.owner === BLUE && t.levies >= 1 ? ` · ${Math.floor(t.levies)} recruits` : ''}`);
       this.place(e, t.x, M.h(t.x, t.z), t.z + 9 * (0.75 + S * 0.42));
@@ -313,7 +330,7 @@ export class RealmUI {
       seen.add(q.id);
       let e = this.armyL.get(q.id);
       if (!e) { e = el('div', '', this.labels, '<b></b><span></span>'); this.armyL.set(q.id, e); }
-      const k = `al ${cls(q.faction)}${a.selArmy === q ? ' sel' : ''}${q.state === 'flee' ? ' flee' : ''}`;
+      const k = `al ${cls(q.faction)}${a.selArmy === q ? ' sel' : ''}${a.over === q ? ' over' : ''}${q.state === 'flee' ? ' flee' : ''}`;
       if (e.className !== k) e.className = k;
       setText(e.firstElementChild as HTMLElement, q.name.split(' ')[q.faction === BLUE ? 0 : 1]);
       const st = c.site(q.battle);
@@ -375,6 +392,6 @@ export class RealmUI {
     for (const t of c.towns) { const r = t.def.kind === 'capital' ? 5 : 3.4; g.fillStyle = col(t.owner); g.beginPath(); g.rect(t.x / 4 - r, t.z / 4 - r, r * 2, r * 2); g.fill(); g.stroke(); }
     for (const a of c.armies) { g.fillStyle = col(a.faction); g.beginPath(); g.arc(a.x / 4, a.z / 4, 2.5 + Math.sqrt(a.men) / 22, 0, 7); g.fill(); g.stroke(); if (a.state === 'march') { g.beginPath(); g.moveTo(a.x / 4, a.z / 4); g.lineTo(a.x / 4 + a.fx * 11, a.z / 4 + a.fz * 11); g.stroke(); } }
     g.font = '15px serif'; g.textAlign = 'center';
-    for (const s of c.battles) { const me = this.app.watch === s; g.fillStyle = me ? '#fff' : '#ffd76a'; g.strokeStyle = '#000'; g.lineWidth = 3; g.strokeText('⚔', s.x / 4, s.z / 4 - 5); g.fillText('⚔', s.x / 4, s.z / 4 - 5); if (me) { g.lineWidth = 1.5; g.strokeStyle = '#fff'; g.beginPath(); g.arc(s.x / 4, s.z / 4, 13, 0, 7); g.stroke(); } }
+    for (const s of c.battles) { const me = this.app.watch === s; g.lineWidth = 1; g.fillStyle = me ? '#fff' : '#ffd76a'; g.strokeStyle = '#000'; g.lineWidth = 3; g.strokeText('⚔', s.x / 4, s.z / 4 - 5); g.fillText('⚔', s.x / 4, s.z / 4 - 5); if (me) { g.lineWidth = 1.5; g.strokeStyle = '#fff'; g.beginPath(); g.arc(s.x / 4, s.z / 4, 13, 0, 7); g.stroke(); } }
   }
 }

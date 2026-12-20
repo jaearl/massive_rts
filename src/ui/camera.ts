@@ -42,6 +42,9 @@ export class RTSCamera {
 
   lookAt(x: number, z: number) { this.x = x; this.z = z; }
 
+  /** Push from the edge of the screen (set by the battle controls). */
+  edge: (() => { x: number; z: number }) | null = null;
+
   update(dt: number) {
     const k = this.keys;
     let mx = 0, mz = 0;
@@ -49,6 +52,8 @@ export class RTSCamera {
     if (k.has('s') || k.has('arrowdown')) mz += 1;
     if (k.has('a') && !k.has('control') || k.has('arrowleft')) mx -= 1;
     if (k.has('d') || k.has('arrowright')) mx += 1;
+    const e = this.edge?.();
+    if (e) { mx += e.x; mz += e.z; }
     if (k.has('q')) this.yaw += dt * 1.6;
     if (k.has('e')) this.yaw -= dt * 1.6;
     const speed = this.dist * 1.1 * dt * (k.has('shift') ? 2.2 : 1);

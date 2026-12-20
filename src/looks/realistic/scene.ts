@@ -619,6 +619,7 @@ export class RealisticScene extends Scene3D {
     for (const b of w.buildings) {
       if (!b.alive) continue;
       const m = this.bldMeshes[b.type];
+      if (!m) continue; // town walls are drawn by the campaign's own scene
       const k = bc[b.type]++;
       if (k >= MAX_BLD) continue;
       const p = 0.25 + 0.75 * b.progress;

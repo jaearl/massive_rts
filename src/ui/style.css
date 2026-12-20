@@ -113,3 +113,9 @@ button.armed { border-color: #fff2a8 !important; background: rgba(120, 100, 50, 
 @keyframes toast { 0% { opacity: 0; transform: translateY(-6px); } 8% { opacity: 1; transform: none; } 80% { opacity: 1; } 100% { opacity: 0; } }
 .ai-pick { margin: 0 0 8px; font-size: 12px; }
 .ai-pick select { background: rgba(20, 26, 22, 0.9); color: inherit; border: 1px solid #556; border-radius: 3px; font: inherit; padding: 1px 4px; }
+
+/* what is under the mouse in battle; breath and group marks on the cards */
+.unittip { position: fixed; left: 0; top: 0; z-index: 30; pointer-events: none; min-width: 130px; padding: 5px 10px; font-size: 12px; line-height: 1.4; color: #f0e6cf; background: rgba(28, 20, 13, 0.92); border: 1px solid #8a6a3a; border-radius: 5px; }
+.card { position: relative; }
+.card-wind { position: absolute; left: 0; bottom: 0; height: 2px; background: #e8d27a; } .card-wind.low { background: #ff6a55; }
+.card-grp { position: absolute; right: 3px; top: 1px; font-size: 10px; font-weight: 700; color: #ffe9a8; }

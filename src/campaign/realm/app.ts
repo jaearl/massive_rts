@@ -14,17 +14,20 @@ import { Battle, seat } from './battle';
 import { BattleScene } from './battleScene';
 import { Army, BattleSite, Campaign, Town, newUnit } from './campaign';
 import { BLUE, NEUTRAL, P2, RH, RW } from './map';
-import { MapView, mapDist } from './mapView';
+import { MapView, mapDist, mapZoom } from './mapView';
 import type { Lens, Rate, TimePolicy } from './time';
 import { RealmUI } from './ui';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 /** Battle camera limits (m); pulling back past OUT leaves for the map. */
-const B_MIN = 24, B_MAX = 470, OUT = 440;
+const B_MIN = 13, B_MAX = 470, OUT = 440;
+/** Metres on a battlefield per unit of the map: how the two pictures line up when one fades into the other. */
+const U = 7.5, FADE = 0.75, PITCH = 0.92;
+const ease = (t: number) => { const k = clamp(t, 0, 1); return k * k * (3 - 2 * k); };
 
 /** Camera over a battlefield: the fields battleControls needs plus smooth zoom. */
 class FieldCam {
-  x = 0; z = 0; dist = 250; goal = 250; yaw = 0; pitch = 0.92;
+  x = 0; z = 0; dist = 250; goal = 250; yaw = 0; pitch = PITCH;
   lookAt(x: number, z: number) { this.x = x; this.z = z; }
 }
 
@@ -42,6 +45,8 @@ export class App {
   paused = true;
   /** Map speed chosen by the player (kept between games). */
   speed = 1;
+  /** Speed of the battle we are in (every battle starts in real time). */
+  pace = 1;
   selArmy: Army | null = null;
   selTown: Town | null = null;
   rate: Rate = { days: 0, battle: 0 };
@@ -52,9 +57,18 @@ export class App {
   private controls: Controls | null = null;
   private seen = new Set<number>();
   private keys = new Set<string>();
-  private trans: { kind: 'in' | 'out'; t: number; site: BattleSite | null; work: Generator<void> | null; ready: boolean } | null = null;
+  /** Going down (first the battlefield is made while the map camera falls, then the pictures cross-fade) or coming up. */
+  private trans: { kind: 'in' | 'out'; t: number; what: BattleSite | Town | Army; work: Generator<void> | null; fading: boolean } | null = null;
+  /** Where to go down next, once we are back over the map. */
+  private next: BattleSite | Town | Army | null = null;
+  /** The field camera glides here after going down. */
+  private aim: P2 | null = null;
+  private slowZoom = 0;
+  private march: P2 | null = null;
+  private look = 0;
+  /** What the mouse is over on the map. */
+  over: Army | Town | null = null;
   private anchor: { x: number; z: number; cx: number; cz: number; t: number } | null = null;
-  private push = 0;
   private lastBrake = -99;
   private now = 0;
   private clouds: HTMLElement;
@@ -72,7 +86,7 @@ export class App {
     this.fieldBox = el('div', 'viewport field', document.body);
     this.mapBox = el('div', 'viewport mapbox', document.body);
     this.clouds = el('div', 'clouds', document.body);
-    this.clouds.append(cloudSheet(3, false), cloudSheet(9, true));
+    this.clouds.append(cloudSheet(9, true));
     this.map = new MapView(this.campaign, this.mapBox);
     this.ui = new RealmUI(this);
     this.input();
@@ -82,7 +96,7 @@ export class App {
   load() {
     const units = Array.from({ length: UNIT_TYPE_COUNT }, (_, t) => newUnit(t, 0.4));
     const b = new Battle({
-      id: -1, seed: 5, place: this.campaign.realm.place(290, 455), title: '', defender: 1, towers: 3, assault: true,
+      id: -1, seed: 5, place: this.campaign.realm.place(290, 455), title: '', defender: 1, towers: 3, assault: true, walls: true,
       forces: [[{ id: 0, name: '', units, from: { x: 1, z: 0 } }], [{ id: 1, name: '', units, from: { x: -1, z: 0 } }]],
     });
     const v = new Soldiers(b.sim);
@@ -123,19 +137,20 @@ export class App {
     this.campaign.update(this.rate.days * go, this.rate.battle * go, go);
     // a battle that was just decided plays on while somebody is still looking
     const w = this.watch;
-    if (w && w.battle.over && w.battle.view) w.battle.advance(go);
+    if (w && w.battle.view && w.visit) { w.battle.advance(this.rate.battle * go); this.keepVisit(dt); } else if (w && w.battle.over && w.battle.view) w.battle.advance(go);
     this.seatNew();
     this.drain();
     const t1 = performance.now();
 
     this.moveCameras(dt);
     this.transition(dt);
-    if (this.mode === 'map' || (this.trans && !this.trans.ready)) { if (!this.trans?.work) this.map.render(dt, this.selArmy, this.selTown); }
+    if (this.mode === 'map' || this.trans?.fading) this.map.render(dt, this.selArmy, this.selTown, this.mode === 'map' && !this.trans ? this.over : null);
     if (this.mode === 'battle' && w?.battle.view) {
       this.controls?.drawOverlay();
       this.scene.render(w.battle.alpha, this.paused ? 0 : dt, this.cam);
       this.controls?.update();
     }
+    this.hover();
     this.ui.update(dt);
     const t2 = performance.now();
     this.perf.sim += ((t1 - t0) - this.perf.sim) * 0.05;
@@ -150,13 +165,15 @@ export class App {
     return {
       zoom: this.zoom, inBattle: this.mode === 'battle', dist: this.cam.dist,
       fighting: this.campaign.battles.some((s) => s.player && !s.battle.over),
-      speed: this.speed,
+      speed: this.speed, pace: this.pace,
     };
   }
 
   /** One step faster (1) or slower (-1) on the map. */
   changeSpeed(by: number) {
-    const all = this.policy.speeds;
+    const P = this.policy;
+    if (this.mode === 'battle') { if (P.paces) this.pace = P.paces[clamp(P.paces.indexOf(this.pace) + by, 0, P.paces.length - 1)]; return; }
+    const all = P.speeds;
     if (!all) return;
     this.speed = all[clamp(all.indexOf(this.speed) + by, 0, all.length - 1)];
     localStorage.setItem('realm.speed', String(this.speed));
@@ -193,23 +210,29 @@ export class App {
     if (K.has('s') || K.has('arrowdown')) z++;
     if ((K.has('a') && !K.has('control')) || K.has('arrowleft')) x--;
     if (K.has('d') || K.has('arrowright')) x++;
-    const turn = ((K.has('q') ? 1 : 0) - (K.has('e') ? 1 : 0)) * dt * 1.5, battle = this.mode === 'battle';
-    this.yaw += turn;
-    const s = Math.sin(this.yaw), c = Math.cos(this.yaw), v = (battle ? this.cam.dist * 1.1 : mapDist(this.zoom) * 0.75) * dt;
+    const battle = this.mode === 'battle';
+    if (battle && this.controls) { const e = this.controls.edge(); x += e.x; z += e.z; }
+    this.yaw += ((K.has('q') ? 1 : 0) - (K.has('e') ? 1 : 0)) * dt * 1.5;
+    const s = Math.sin(this.yaw), c = Math.cos(this.yaw), v = (battle ? this.cam.dist * 1.1 : mapDist(this.zoom) * 0.75) * dt * (K.has('shift') ? 2 : 1);
     const dx = (x * c + z * s) * v, dz = (-x * s + z * c) * v;
     if (battle) {
       const f = this.cam;
       f.yaw = this.yaw;
+      if (this.trans) f.pitch += (PITCH - f.pitch) * (1 - Math.exp(-dt * 5)); // level with the map's camera
+      if (x || z) this.aim = null;
+      if (this.aim) { const k = 1 - Math.exp(-dt * 2.2); f.x += (this.aim.x - f.x) * k; f.z += (this.aim.z - f.z) * k; }
       f.x = clamp(f.x + dx, -HALF, HALF); f.z = clamp(f.z + dz, -HALF, HALF);
-      f.dist *= Math.exp(Math.log(f.goal / f.dist) * (1 - Math.exp(-dt * (this.settle > 0 ? 2.6 : 9))));
+      f.dist *= Math.exp(Math.log(f.goal / f.dist) * (1 - Math.exp(-dt * (this.settle > 0 ? 2.4 : 9))));
       this.settle -= dt;
       this.placeFieldCam();
       return;
     }
     if (x || z) this.anchor = null;
     this.mx += dx; this.mz += dz;
-    this.zoom += (this.zoomGoal - this.zoom) * (1 - Math.exp(-dt * 8));
-    this.map.look(this.mx, this.mz, this.zoom, this.yaw, this.push);
+    this.slowZoom -= dt;
+    this.zoom += (this.zoomGoal - this.zoom) * (1 - Math.exp(-dt * (this.slowZoom > 0 ? 3 : 8)));
+    const d = mapDist(this.zoom);
+    this.map.look(this.mx, this.mz, d, this.yaw);
     const a = this.anchor;
     if (a) {
       // keep what was under the cursor under the cursor while zooming
@@ -218,10 +241,10 @@ export class App {
       if (p) { this.mx += (a.x - p.x) * 0.9; this.mz += (a.z - p.z) * 0.9; }
       if (a.t <= 0) this.anchor = null;
     }
-    // from high up there is nothing to see beyond the sheet: stay over its middle
-    const far = Math.max(0, 1 - this.zoom / 0.55), ex = 40 + 400 * far, ez = 40 + 290 * far;
-    this.mx = clamp(this.mx, Math.min(ex, RW / 2), Math.max(RW - ex, RW / 2)); this.mz = clamp(this.mz, Math.min(ez, RH / 2), Math.max(RH - ez, RH / 2));
-    this.map.look(this.mx, this.mz, this.zoom, this.yaw, this.push);
+    // the view may run well past the edge of the sheet, just not lose it altogether
+    const m = 12 + d * 0.2;
+    this.mx = clamp(this.mx, -m, RW + m); this.mz = clamp(this.mz, -m, RH + m);
+    this.map.look(this.mx, this.mz, d, this.yaw);
   }
 
   private placeFieldCam() {
@@ -246,91 +269,121 @@ export class App {
     if (!p) return;
     this.anchor = { x: p.x, z: p.z, cx, cz: cy, t: 0.6 };
     if (dy >= 0) return;
-    // leaning in on a battle takes us down to it
-    let best: BattleSite | null = null, bd = 9 + 40 * (1 - this.zoomGoal);
-    for (const s of this.campaign.battles) { const d = Math.min(Math.hypot(s.x - p.x, s.z - p.z), Math.hypot(s.x - this.mx, s.z - this.mz) * 1.3); if (d < bd) { bd = d; best = s; } }
-    if (best) { this.anchor.x += (best.x - p.x) * 0.5; this.anchor.z += (best.z - p.z) * 0.5; }
-    if (best && this.zoomGoal > 0.72) this.enter(best);
-    else if (!best && this.zoomGoal >= 1) this.ui.hint('Nothing to fight here. Lean in on a battle (crossed swords) to go down to the field.');
+    // leaning in on a battle, an army or a town takes us down to it
+    let best: BattleSite | Town | Army | null = null, bd = 9 + 40 * (1 - this.zoomGoal);
+    const see = (o: BattleSite | Town | Army, bonus: number) => { const d = Math.min(Math.hypot(o.x - p.x, o.z - p.z), Math.hypot(o.x - this.mx, o.z - this.mz) * 1.3) * bonus; if (d < bd) { bd = d; best = o; } };
+    for (const s of this.campaign.battles) see(s, 0.6);
+    if (!best) { for (const t of this.campaign.towns) see(t, 1); for (const q of this.campaign.armies) if (q.state !== 'battle') see(q, 0.9); }
+    const to = best as BattleSite | Town | Army | null;
+    if (to) { this.anchor.x += (to.x - p.x) * 0.5; this.anchor.z += (to.z - p.z) * 0.5; }
+    if (to && this.zoomGoal > (to instanceof BattleSite ? 0.78 : 0.93)) this.enter(to);
+    else if (!to && this.zoomGoal >= 1) this.ui.hint('Only fields here. Lean in on a town, an army or a battle to go down to it.');
   }
 
   // ------------------------------------------------------------------ between map and battlefield
 
-  enter(s: BattleSite) {
-    if (this.trans || this.watch === s || s.battle.over) return;
-    this.trans = { kind: 'in', t: 0, site: s, work: null, ready: false };
-    this.cloud('in');
+  /** Go down to a battle, a town or an army. From another field this goes up over the map first. */
+  enter(o: BattleSite | Town | Army) {
+    if (this.trans || this.watch === o || (o instanceof BattleSite && o.battle.over)) return;
+    // where there is fighting, that is what there is to see
+    const s = o instanceof BattleSite ? null : this.campaign.site(o.battle);
+    if (s) { this.enter(s); return; }
+    if (this.mode === 'battle') { this.leave(); this.next = o; return; }
+    const self = this;
+    this.trans = {
+      kind: 'in', t: 0, what: o, fading: false,
+      work: (function* () {
+        const site = o instanceof BattleSite ? o : yield* self.campaign.visitSite(o), b = site.battle;
+        yield;
+        const v = new Soldiers(b.sim);
+        b.view = v;
+        v.update(); self.seen.clear();
+        yield;
+        const d = b.spec.visit, road = !d ? null : b.town ? { ...b.town, dx: d.x, dz: d.z } : { x: 0, z: 0, dx: d.x, dz: d.z };
+        yield* self.scene.swap(self.gameOf(b, v), b.town, site.factions.indexOf(NEUTRAL), road);
+        self.watch = site;
+        self.seatNew();
+      })(),
+    };
+    this.glide = null;
     this.ui.mode();
   }
 
   leave(to?: P2) {
-    if (this.trans || this.mode !== 'battle') return;
-    this.trans = { kind: 'out', t: 0, site: null, work: null, ready: false };
-    if (to) { this.mx = to.x; this.mz = to.z; } else if (this.watch) { this.mx = this.watch.x; this.mz = this.watch.z; }
-    this.cam.goal = B_MAX;
-    this.cloud('out');
+    if (this.trans || this.mode !== 'battle' || !this.watch) return;
+    this.trans = { kind: 'out', t: 0, what: this.watch, work: null, fading: false };
+    this.after = to ?? null;
+    this.controls?.dispose(); this.controls = null;
+    this.cam.goal = mapDist(1) * U; this.settle = 9; this.aim = null;
     this.ui.mode();
   }
+  private after: P2 | null = null;
 
-  /** Going down the clouds rush outwards past us, coming up they close in below. */
-  private cloud(way: 'in' | 'out') {
-    this.clouds.className = `clouds pre ${way}`;
-    void this.clouds.offsetWidth;
-    this.clouds.className = `clouds on ${way}`;
+  /** The map camera hangs exactly where the field camera does. */
+  private slave() {
+    const s = this.watch!, o = s.battle.town ?? { x: 0, z: 0 }, f = this.cam;
+    this.mx = s.x + (f.x - o.x) / U; this.mz = s.z + (f.z - o.z) / U;
+    this.map.look(this.mx, this.mz, f.dist / U, f.yaw);
   }
 
   private transition(dt: number) {
     const t = this.trans;
-    if (!t) return;
-    t.t += dt;
+    if (!t) {
+      const n = this.next;
+      if (n && this.mode === 'map') { this.next = null; this.enter(n); }
+      return;
+    }
     if (t.kind === 'in') {
-      const s = t.site!;
-      if (!t.work && !t.ready) {
-        if (this.mode === 'map') {
-          // fall towards the place, as the scrolling already did
-          const k = 1 - Math.exp(-dt * 7);
-          this.mx += (s.x - this.mx) * k; this.mz += (s.z - this.mz) * k;
-          this.zoomGoal = 1; this.anchor = null;
-          this.push = Math.min(1, this.push + dt * 2);
-        }
-        if (t.t < 0.36) return;
-        this.close();
-        if (s.battle.over) { this.finish(); return; }
-        const v = new Soldiers(s.battle.sim);
-        s.battle.view = v;
-        v.update(); this.seen.clear();
-        t.work = this.scene.swap(this.gameOf(s.battle, v), s.battle.town, s.factions.indexOf(NEUTRAL));
-        this.watch = s;
-        this.seatNew();
+      if (!t.fading) {
+        // fall towards the place, as the scrolling already did; meanwhile one slice of work per frame
+        const s = t.what, k = 1 - Math.exp(-dt * 5), far = Math.hypot(s.x - this.mx, s.z - this.mz);
+        this.mx += (s.x - this.mx) * k; this.mz += (s.z - this.mz) * k;
+        this.zoomGoal = far > 60 ? Math.min(this.zoomGoal, 0.6) : 1; this.anchor = null; this.slowZoom = 1;
+        if (t.work && t.work.next().done) t.work = null;
+        if (t.work || far > 5 || this.zoom < 0.9) return;
+        const site = this.watch!;
+        if (site.battle.over) { this.close(); this.trans = null; this.ui.mode(); return; }
+        t.fading = true;
+        this.open(site);
+        this.clouds.className = 'clouds in on';
+        return;
       }
-      // one slice of work per frame: the clouds are animated by the compositor and never stall
-      if (t.work && t.work.next().done) { t.work = null; t.ready = true; this.open(s); this.finish(); }
-    } else if (t.t > 0.36) {
+      t.t += dt / FADE;
+    } else {
+      if (!t.fading && this.cam.dist < 400) return;
+      if (!t.fading) { t.fading = true; this.mapBox.style.opacity = '0'; this.mapBox.style.visibility = 'visible'; this.clouds.className = 'clouds out on'; }
+      t.t += dt / FADE;
+    }
+    this.slave();
+    const k = ease(t.t);
+    this.mapBox.style.opacity = String(t.kind === 'in' ? 1 - k : k);
+    if (t.t > 0.45) this.clouds.className = this.clouds.className.replace(' on', '');
+    if (t.t < 1) return;
+    this.mapBox.style.opacity = '';
+    this.trans = null;
+    if (t.kind === 'in') this.mapBox.style.visibility = 'hidden';
+    else {
       this.close();
       this.mode = 'map';
-      this.zoom = 1; this.push = 0.6; this.zoomGoal = 0.66; this.anchor = null;
-      this.mapBox.style.visibility = 'visible';
+      this.zoom = mapZoom(this.cam.dist / U); this.zoomGoal = 0.68; this.slowZoom = 1.2; this.anchor = null;
       this.fieldBox.style.visibility = 'hidden';
-      this.finish();
+      if (this.after && Math.hypot(this.after.x - this.mx, this.after.z - this.mz) > 30) this.focus(this.after.x, this.after.z);
     }
-    if (this.mode === 'map' && t.kind === 'out') this.push = 0;
-  }
-
-  private finish() {
-    this.trans = null; this.push = 0;
-    this.clouds.className = this.clouds.className.replace(' on', '');
     this.ui.mode();
   }
 
+  /** The field is ready: put its camera where the map camera is and let it sink on. */
   private open(s: BattleSite) {
-    const b = s.battle, my = s.sideOf(BLUE), f = this.cam;
+    const b = s.battle, my = s.sideOf(BLUE), f = this.cam, o = b.town ?? { x: 0, z: 0 };
     this.mode = 'battle';
-    this.mapBox.style.visibility = 'hidden';
     this.fieldBox.style.visibility = 'visible';
-    const c = centroid(b.sim.batList.filter((q) => q.team === Math.max(0, my)));
-    const e = b.town ?? centroid(b.sim.batList.filter((q) => q.team !== Math.max(0, my)));
-    f.x = c.x * 0.57 + e.x * 0.43; f.z = c.z * 0.57 + e.z * 0.43;
-    f.yaw = this.yaw; f.dist = 430; f.goal = 345; this.settle = 2.5;
+    const c = centroid(b.sim.batList.filter((q) => q.team === Math.max(0, my))), e = b.town ?? centroid(b.sim.batList.filter((q) => q.team !== Math.max(0, my)));
+    const v = b.spec.visit;
+    this.aim = v ? (b.town ? { x: o.x + v.x * 35, z: o.z + v.z * 35 } : c) : { x: c.x * 0.57 + e.x * 0.43, z: c.z * 0.57 + e.z * 0.43 };
+    f.x = o.x + (this.mx - s.x) * U; f.z = o.z + (this.mz - s.z) * U;
+    this.pace = 1; f.pitch = PITCH;
+    f.yaw = this.yaw; f.dist = mapDist(this.zoom) * U; f.goal = v && !b.town ? 190 : v ? 290 : 345; this.settle = 2.8;
+    this.march = null;
     s.hold = Math.min(s.hold, 1);
     if (my === 0) {
       b.captains[0].enabled = false;
@@ -339,7 +392,28 @@ export class App {
         active: () => this.mode === 'battle' && !this.trans && !this.ui.modal,
       });
     }
-    this.selArmy = null; this.selTown = null;
+    this.placeFieldCam();
+    this.keys.clear();
+  }
+
+  /** While looking at a town or an army at peace: march along with it, and notice when things change. */
+  private keepVisit(dt: number) {
+    const w = this.watch!, c = this.campaign;
+    if (w.battle.spec.march && w.battle.sim.batList.length) {
+      const p = centroid(w.battle.sim.batList);
+      if (this.march) { const dx = p.x - this.march.x, dz = p.z - this.march.z; this.cam.x += dx; this.cam.z += dz; if (this.aim) { this.aim.x += dx; this.aim.z += dz; } }
+      this.march = p;
+    }
+    this.look -= dt;
+    if (this.look > 0 || this.trans) return;
+    this.look = 0.4;
+    const a = w.town ? null : c.army(w.armies[0][0]);
+    if (!w.town && !a) { this.leave(); return; }
+    const s = c.site(w.town ? w.town.battle : a!.battle);
+    if (s) { this.ui.hint(`${s.title}!`); this.enter(s); return; }
+    if (!a) return;
+    const v = w.battle.spec.visit!, gone = this.march && this.march.x * v.x + this.march.z * v.z > 205;
+    if ((a.state !== 'idle') !== !!w.battle.spec.march || gone) this.enter(a); // set off, arrived, or marched out of this country
   }
 
   /** Stop watching: the captain takes over and the visual soldiers are dropped. */
@@ -367,6 +441,7 @@ export class App {
 
   focus(x: number, z: number, zoom?: number) {
     if (this.mode === 'battle') { this.leave({ x, z }); return; }
+    if (this.trans) return;
     this.glide = { x, z };
     if (zoom !== undefined) this.zoomGoal = zoom;
     this.anchor = null;
@@ -380,23 +455,6 @@ export class App {
   }
   private glide: P2 | null = null;
 
-  /** Army or town under a screen point. */
-  private hit(cx: number, cy: number) {
-    const S = this.map.scale;
-    let army: Army | null = null, town: Town | null = null, bd = 30;
-    for (const a of this.campaign.armies) {
-      const p = this.map.spot(a);
-      for (const up of [1, 4, 7]) {
-        const q = this.map.project(p.x, this.map.h(p.x, p.z) + up * S, p.z);
-        const d = q ? Math.hypot(q.x - cx, q.y - cy) : Infinity;
-        if (d < bd) { bd = d; army = a; }
-      }
-    }
-    bd = 34;
-    for (const t of this.campaign.towns) { const q = this.map.project(t.x, this.map.h(t.x, t.z) + 2 * S, t.z), d = q ? Math.hypot(q.x - cx, q.y - cy) : Infinity; if (d < bd) { bd = d; town = t; } }
-    return { army, town };
-  }
-
   private input() {
     const box = this.mapBox;
     window.addEventListener('wheel', (e) => {
@@ -404,41 +462,39 @@ export class App {
       e.preventDefault();
       this.wheel(e.deltaMode ? e.deltaY * 33 : e.deltaY, e.clientX, e.clientY);
     }, { passive: false });
-    let drag: { x: number; y: number; moved: boolean; button: number; gx: number; gz: number } | null = null;
+    let drag: { x: number; y: number; moved: boolean; button: number; gx: number; gz: number; under: ReturnType<MapView['under']> } | null = null;
     window.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('mousedown', (e) => {
       const onMap = box.contains(e.target as Node), onField = this.fieldBox.contains(e.target as Node);
       if (!onMap && !(onField && e.button === 1)) return;
       if (e.button === 1) e.preventDefault();
       const g = this.mode === 'map' ? this.map.pick(e.clientX, e.clientY) : null;
-      drag = { x: e.clientX, y: e.clientY, moved: false, button: e.button, gx: g?.x ?? 0, gz: g?.z ?? 0 };
+      drag = { x: e.clientX, y: e.clientY, moved: false, button: e.button, gx: g?.x ?? 0, gz: g?.z ?? 0, under: g || this.mode === 'map' ? this.map.under(e.clientX, e.clientY) : [] };
       this.glide = null;
     });
     window.addEventListener('mousemove', (e) => {
       this.cursor = { x: e.clientX, y: e.clientY };
+      this.onMap = box.contains(e.target as Node);
       if (!drag) return;
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (Math.hypot(dx, dy) > 5) drag.moved = true;
+      if (drag.button !== 2 && Math.hypot(dx, dy) > 7) drag.moved = true; // a right click is an order however the hand shakes
       if (!drag.moved) return;
-      if (drag.button === 1) { this.yaw -= dx * 0.005; drag.x = e.clientX; drag.y = e.clientY; } else if (drag.button === 0 && this.mode === 'map') {
+      if (drag.button === 1) { this.yaw -= dx * 0.005; if (this.mode === 'battle') this.cam.pitch = clamp(this.cam.pitch + dy * 0.004, 0.22, 1.45); drag.x = e.clientX; drag.y = e.clientY; } else if (drag.button === 0 && this.mode === 'map') {
         this.anchor = null;
         const p = this.map.pick(e.clientX, e.clientY);
-        if (p) { this.mx += drag.gx - p.x; this.mz += drag.gz - p.z; this.map.look(this.mx, this.mz, this.zoom, this.yaw); }
+        if (p) { this.mx += drag.gx - p.x; this.mz += drag.gz - p.z; this.map.look(this.mx, this.mz, mapDist(this.zoom), this.yaw); }
       }
     });
     window.addEventListener('mouseup', (e) => {
       const d = drag;
       drag = null;
       if (!d || d.moved || this.mode !== 'map' || this.trans || this.ui.modal) return;
-      const h = this.hit(e.clientX, e.clientY);
-      if (e.button === 0) {
-        if (h.army) { this.selArmy = h.army; this.selTown = null; } else if (h.town) { this.selTown = h.town; this.selArmy = null; } else { this.selArmy = null; this.selTown = null; }
-        this.ui.selection();
-      } else if (e.button === 2) this.orderTo(e.clientX, e.clientY, h);
+      // what was under the mouse when the button went down: armies move on
+      if (e.button === 0) this.click(d.under); else if (e.button === 2) this.orderTo(e.clientX, e.clientY, d.under);
     });
     box.addEventListener('dblclick', (e) => {
-      const h = this.hit(e.clientX, e.clientY), o = h.army ?? h.town;
-      if (o) this.focus(o.x, o.z, 0.8);
+      const h = this.map.under(e.clientX, e.clientY), o = h.find((q) => (q.army ?? q.town) === (this.selArmy ?? this.selTown)) ?? h[0];
+      if (o && !this.trans && this.mode === 'map') this.enter((o.army ?? o.town)!);
     });
     window.addEventListener('keydown', (e) => {
       if (/^(INPUT|SELECT|TEXTAREA)$/.test((e.target as HTMLElement).tagName)) return;
@@ -447,12 +503,13 @@ export class App {
       if (this.ui.modal) { if (k === 'enter' || k === 'escape') this.ui.closeHelp(); return; }
       if (k === 'p') this.paused = !this.paused;
       if (k === 'm' && this.mode === 'battle') this.leave();
-      if (this.mode !== 'map') return;
       if (k === '+' || k === '=') this.changeSpeed(1);
       if (k === '-' || k === '_') this.changeSpeed(-1);
+      if (this.mode !== 'map') return;
       if (k === 'escape') { this.selArmy = null; this.selTown = null; this.ui.selection(); }
       if (k === 'h' && this.selArmy?.faction === BLUE) this.campaign.halt(this.selArmy);
       if (k === 'tab') { e.preventDefault(); this.cycle(); }
+      if (k === 'enter') { const o = this.selArmy ?? this.selTown; if (o) this.enter(o); }
       if (k === 'b') { const s = this.campaign.battles.find((q) => q.player); if (s) this.enter(s); }
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
@@ -468,7 +525,27 @@ export class App {
     this.focus(a.x, a.z);
   }
 
-  private orderTo(cx: number, cy: number, h: { army: Army | null; town: Town | null }) {
+  private onMap = false;
+  private clicked = 0;
+  /** Select what was clicked; clicking the same spot again goes on to what lies beneath. */
+  private click(u: ReturnType<MapView['under']>) {
+    const now = performance.now(), cur = u.findIndex((q) => (q.army && q.army === this.selArmy) || (q.town && q.town === this.selTown));
+    const q = u.length ? u[cur >= 0 && now - this.clicked > 450 ? (cur + 1) % u.length : Math.max(cur, 0)] : null;
+    this.clicked = now;
+    this.selArmy = q?.army ?? null; this.selTown = q?.town ?? null;
+    this.ui.selection();
+  }
+  /** Highlight what a click would pick. */
+  private hover() {
+    const u = this.onMap && this.mode === 'map' && !this.trans && !this.ui.modal ? this.map.under(this.cursor.x, this.cursor.y)[0] : undefined;
+    this.over = u?.army ?? u?.town ?? null;
+    const a = this.selArmy, e = this.over, foe = a?.faction === BLUE && e && (e instanceof Army ? e.faction : e.owner) !== BLUE;
+    const c = foe ? 'crosshair' : e ? 'pointer' : 'default';
+    if (this.mapBox.style.cursor !== c) this.mapBox.style.cursor = c;
+  }
+
+  private orderTo(cx: number, cy: number, u: ReturnType<MapView['under']>) {
+    const foe = u.find((q) => q.army && q.army.faction !== BLUE), h = { army: foe?.army ?? null, town: u.find((q) => q.town)?.town ?? null };
     const a = this.selArmy, c = this.campaign;
     if (!a || a.faction !== BLUE) { this.ui.hint('Select one of your armies (blue) first, then right-click where it should go.'); return; }
     const why = c.blocker(a);
@@ -509,7 +586,7 @@ function cloudSheet(seed: number, holes: boolean) {
 export function run(policy: TimePolicy) {
   const app = new App(policy);
   (window as unknown as { app: App }).app = app;
-  app.map.look(app.mx, app.mz, app.zoom, 0);
+  app.map.look(app.mx, app.mz, mapDist(app.zoom), 0);
   app.map.render(0.016, null, null);
   // setTimeout rather than requestAnimationFrame so that a page opened in the background still loads
   setTimeout(() => setTimeout(() => {

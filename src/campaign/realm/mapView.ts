@@ -3,13 +3,14 @@ import * as THREE from 'three';
 import { UNIT_STATS } from '../../core/config';
 import { fbm, rng } from '../../core/terrain';
 import { ModelBuilder, teamMaterial, unitGeometry } from '../../render/models';
-import type { Army, Campaign } from './campaign';
+import type { Army, Campaign, Town } from './campaign';
 import { BLUE, P2, RED, RH, RIVER, ROAD_LINES, RW } from './map';
 
 export const BLUE_INK = 0x2f62b5, RED_INK = 0xb0352c, GREY_INK = 0xb59f6c;
 export const ownerColor = (o: number) => (o === BLUE ? BLUE_INK : o === RED ? RED_INK : GREY_INK);
 
 const FAR = 800, NEAR = 64;
+export const mapZoom = (dist: number) => Math.log(FAR / dist) / Math.log(FAR / NEAR);
 export const mapDist = (zoom: number) => Math.exp(Math.log(FAR) * (1 - zoom) + Math.log(NEAR) * zoom);
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
@@ -164,12 +165,15 @@ function flagGeometry() {
   return g;
 }
 
+/** Town models: a town gets its ring of walls once it has grown. */
+const TOWN_KINDS = ['capital', 'town', 'fort', 'walled'];
 function townGeometry(kind: string) {
   const b = new ModelBuilder('lowpoly'), r = rng(kind.length * 7 + 5);
   const stone = 0xb9ad94, dark = 0x8d8371, plaster = 0xd8c9a4, wood = 0x6b4a2e;
   const walled = kind !== 'town', R = kind === 'capital' ? 8.6 : kind === 'fort' ? 6 : 6.5;
+  if (kind === 'walled') r();
   if (walled) {
-    const n = kind === 'capital' ? 10 : 6;
+    const n = kind === 'capital' ? 10 : kind === 'walled' ? 8 : 6;
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2 + 0.3, a1 = ((i + 1) / n) * Math.PI * 2 + 0.3, x = Math.cos(a) * R, z = Math.sin(a) * R;
       b.cyl(0.8, 0.9, 3.4, 7, stone, false, [x, 1.7, z]).cone(1.1, 1.5, 7, 0xffffff, true, [x, 4.1, z]);
@@ -203,13 +207,12 @@ export class MapView {
   private ground: THREE.ShaderMaterial;
   private owners: THREE.Vector4[];
   private towns: THREE.InstancedMesh[] = [];
-  private townIdx: { mesh: number; k: number }[] = [];
   private figs: THREE.InstancedMesh[] = [];
   private flags: THREE.InstancedMesh; private flagCol: THREE.InstancedBufferAttribute; private flagKind: THREE.InstancedBufferAttribute;
   private flagMat: THREE.ShaderMaterial;
   private shadow: THREE.InstancedMesh;
   private path: THREE.Mesh; private pathPos = new Float32Array(9000 * 3); private pathCol = new Float32Array(9000 * 4);
-  private ring: THREE.Mesh; private ping: THREE.Mesh; private puffs: THREE.InstancedMesh;
+  private ring: THREE.Mesh; private ring2: THREE.Mesh; private ping: THREE.Mesh; private puffs: THREE.InstancedMesh;
   private vis = new Map<number, ArmyVis>();
   private time = 0;
   private m4 = new THREE.Matrix4(); private q = new THREE.Quaternion(); private v = new THREE.Vector3(); private s = new THREE.Vector3(); private e = new THREE.Euler(); private c = new THREE.Color();
@@ -298,9 +301,7 @@ export class MapView {
       }
     }
     // ---- towns
-    const kinds = ['capital', 'town', 'fort'];
-    this.towns = kinds.map((k) => inst(townGeometry(k), 16));
-    world.towns.forEach((t) => { const mesh = kinds.indexOf(t.def.kind); this.townIdx.push({ mesh, k: this.towns[mesh].count++ }); });
+    this.towns = TOWN_KINDS.map((k) => inst(townGeometry(k), 16));
     // ---- army figures, banners, blob shadows
     for (let ty = 0; ty < 5; ty++) this.figs.push(inst(unitGeometry(ty, 'lowpoly'), MAX_FIG));
     const fg = flagGeometry();
@@ -322,9 +323,11 @@ export class MapView {
     this.path.frustumCulled = false; this.path.renderOrder = 3;
     const ringMat = (c: number) => new THREE.MeshBasicMaterial({ color: c, transparent: true, depthTest: false, depthWrite: false });
     this.ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 40).rotateX(-Math.PI / 2), ringMat(0xfff2a8));
+    this.ring2 = new THREE.Mesh(this.ring.geometry, ringMat(0xffffff));
+    this.ring2.renderOrder = 5;
     this.ping = new THREE.Mesh(new THREE.RingGeometry(0.86, 1, 48).rotateX(-Math.PI / 2), ringMat(0xffffff));
     this.ring.renderOrder = 5; this.ping.renderOrder = 6;
-    this.scene.add(this.shadow, this.path, this.ring, this.ping, this.puffs, this.flags);
+    this.scene.add(this.shadow, this.path, this.ring, this.ring2, this.ping, this.puffs, this.flags);
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -339,8 +342,8 @@ export class MapView {
   h(x: number, z: number) { return Math.max(0, this.world.realm.heightAt(x, z)); }
 
   /** Put the camera over a point. Higher up it looks more straight down, like a map; lower it leans in. */
-  look(x: number, z: number, zoom: number, yaw: number, push = 0) {
-    const d = mapDist(zoom) * (1 - push * 0.55), pitch = 1.22 - 0.3 * Math.pow(zoom, 1.4), y = this.h(x, z), c = Math.cos(pitch) * d;
+  look(x: number, z: number, d: number, yaw: number) {
+    const pitch = 1.22 - 0.3 * Math.pow(clamp(mapZoom(d), 0, 1), 1.4), y = this.h(x, z), c = Math.cos(pitch) * d;
     this.camera.position.set(x + Math.sin(yaw) * c, y + Math.sin(pitch) * d, z + Math.cos(yaw) * c);
     this.camera.lookAt(x, y, z);
     this.camera.updateMatrixWorld();
@@ -387,7 +390,44 @@ export class MapView {
     return { x: s.x + f.x * r - f.z * k * 6, z: s.z + f.z * r + f.x * k * 6 };
   }
 
-  render(dt: number, sel: Army | null, hover: P2 | null) {
+  /** On-screen box of an army: its men, its banner and its name plate. */
+  private armyBox(a: Army) {
+    const v = this.vis.get(a.id), S = this.scale;
+    if (!v) return null;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const add = (x: number, y: number, z: number, px: number, up: number) => {
+      const p = this.project(x, y, z);
+      if (p) { x0 = Math.min(x0, p.x - px); x1 = Math.max(x1, p.x + px); y0 = Math.min(y0, p.y - up); y1 = Math.max(y1, p.y); }
+    };
+    const y = this.h(v.x, v.z), p = this.spot(a);
+    for (const f of v.figs) { add(f.x, y, f.z, 4, 0); add(f.x, y + S * 3, f.z, 4, 0); }
+    add(v.x + v.fx * S, y + S * 9, v.z + v.fz * S, 6, 0);
+    const body = { x0, x1, y0, y1 }, q = this.project(p.x, this.h(p.x, p.z) + S * 10.6, p.z);
+    return { body, plate: q ? { x0: q.x - 46, x1: q.x + 46, y0: q.y - 22, y1: q.y + 2 } : null };
+  }
+
+  /** Armies and towns under a screen point, best first. Measured on what is drawn, name plates included. */
+  under(cx: number, cy: number): { army: Army | null; town: Town | null }[] {
+    const out: { army: Army | null; town: Town | null; s: number }[] = [], S = this.scale;
+    const off = (b: { x0: number; x1: number; y0: number; y1: number }) => Math.hypot(Math.max(b.x0 - cx, 0, cx - b.x1), Math.max(b.y0 - cy, 0, cy - b.y1));
+    const mid = (b: { x0: number; x1: number; y0: number; y1: number }) => Math.hypot((cx - (b.x0 + b.x1) / 2) / (b.x1 - b.x0 + 20), (cy - (b.y0 + b.y1) / 2) / (b.y1 - b.y0 + 20));
+    for (const a of this.world.armies) {
+      const b = this.armyBox(a);
+      if (!b) continue;
+      const d = off(b.body), p = b.plate ? off(b.plate) : Infinity;
+      if (Math.min(d, p) <= 12) out.push({ army: a, town: null, s: p <= 1 ? mid(b.plate!) - 2 : d + mid(b.body) * 10 });
+    }
+    for (const t of this.world.towns) {
+      const s = 0.75 + S * 0.42, y = this.h(t.x, t.z), p = this.project(t.x, y + 1.5 * s, t.z), e = this.project(t.x, y, t.z + 8 * s), f = this.project(t.x, y, t.z + 9 * s);
+      if (!p || !e) continue;
+      const r = Math.max(10, Math.hypot(e.x - p.x, e.y - p.y)), d = Math.max(0, Math.hypot(cx - p.x, (cy - p.y) * 1.25) - r);
+      const plate = f ? off({ x0: f.x - 44, x1: f.x + 44, y0: f.y, y1: f.y + 32 }) : Infinity;
+      if (Math.min(d, plate) <= 8) out.push({ army: null, town: t, s: plate <= 0 ? -1.5 : d + (Math.hypot(cx - p.x, cy - p.y) / r) * 6 });
+    }
+    return out.sort((a, b) => a.s - b.s);
+  }
+
+  render(dt: number, sel: Army | null, selTown: Town | null, over: Army | Town | null = null) {
     this.time += dt;
     const w = this.world, S = this.scale, T = this.time;
     this.ground.uniforms.uTime.value = T % 5000;
@@ -408,11 +448,12 @@ export class MapView {
     };
 
     // ---- towns
+    for (const m of this.towns) m.count = 0;
     w.towns.forEach((t, i) => {
       const hex = ownerColor(t.owner);
       this.owners[i].set((hex >> 16) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255, t.owner + 1);
       this.c.setHex(hex);
-      const { mesh, k } = this.townIdx[i], s = 0.75 + S * 0.42, y = this.h(t.x, t.z);
+      const mesh = TOWN_KINDS.indexOf(t.def.kind === 'town' && t.walls ? 'walled' : t.def.kind), k = this.towns[mesh].count++, s = 0.75 + S * 0.42, y = this.h(t.x, t.z);
       this.towns[mesh].setMatrixAt(k, this.m4.compose(this.v.set(t.x, y - 0.2, t.z), this.q.setFromEuler(this.e.set(0, i * 1.3, 0)), this.s.set(s, s, s)));
       (this.towns[mesh].geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, this.c.r, this.c.g, this.c.b);
       blob(t.x, t.z, 8 * s);
@@ -501,11 +542,13 @@ export class MapView {
 
     this.drawPaths(sel);
     // ---- rings
-    this.ring.visible = !!sel || !!hover;
-    if (this.ring.visible) {
-      const p = sel ? this.vis.get(sel.id) ?? sel : hover!, r = S * (sel ? 5.2 : 4.4);
-      this.ring.position.set(p.x, this.h(p.x, p.z) + 0.5, p.z); this.ring.scale.set(r, 1, r);
-      (this.ring.material as THREE.MeshBasicMaterial).opacity = sel ? 0.95 : 0.5;
+    const rings: [THREE.Mesh, Army | Town | null, number][] = [[this.ring, sel ?? selTown, 0.95], [this.ring2, over === sel || over === selTown ? null : over, 0.5]];
+    for (const [m, o, op] of rings) {
+      m.visible = !!o;
+      if (!o) continue;
+      const army = 'units' in o, p = army ? this.vis.get(o.id) ?? o : o, r = army ? S * 5.2 : 9.5 * (0.75 + S * 0.42);
+      m.position.set(p.x, this.h(p.x, p.z) + 0.5, p.z); m.scale.set(r, 1, r);
+      (m.material as THREE.MeshBasicMaterial).opacity = op;
     }
     const pg = this.pingAt;
     this.ping.visible = !!pg;

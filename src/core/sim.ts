@@ -2,10 +2,12 @@
 // never with individual soldiers. This is the part a multiplayer server runs. Clients draw the soldiers
 // themselves (see soldiers.ts) from the battalion state plus the events emitted here.
 import {
-  BT, BUILDER, BUILDING_KILL_REWARD, BUILDING_STATS, FOUND_COST, HALF, KILL_REWARD, PRODUCER, RANK_BONUS, RANK_KILLS,
+  BT, BUILDER, BUILDING_KILL_REWARD, BUILDING_STATS, FOUND_COST, HALF, KILL_REWARD, PRODUCER, RANK_BONUS, RANK_KILLS, RUN,
   START_GOLD, TICK, UNIT_STATS, UNIT_TYPE_COUNT, UPGRADES, UT, VILLAGE_INCOME,
 } from './config';
 import { BASE_SITES, EXPANSION_SITES, Terrain, VILLAGE_SITES, rng } from './terrain';
+
+import { WALL_PARTS, WallRing } from './walls';
 
 export type Stance = 'aggressive' | 'hold' | 'skirmish';
 export type Mode = 'idle' | 'move' | 'attack';
@@ -164,6 +166,21 @@ export class Battalion {
   charge = 0; // distance run since last contact (cavalry charge)
   moving = false;
   cx = 0; cz = 0; radius = 5;
+  /** Ordered to run; `wind` is the breath left for it (1 = fresh). Winded men fight worse. */
+  run = false;
+  wind = 1;
+  /** Enemy battalion / building this one was told to attack (-1 = none). */
+  target = -1;
+  targetBld = -1;
+  /** Loose order: wider gaps, so missiles do less harm. */
+  loose = false;
+  /** Archers and engines shoot at whatever comes into range; otherwise only at what they are told to. */
+  fire = true;
+  /** Normal width while the men squeeze through a gate (0 = not doing that), and the opening they are using. */
+  wide = 0;
+  pass = -1;
+  /** Standing within the town walls. */
+  inside = false;
   /** Speed multiplier for controllers (a marching column moves faster than a battle line). */
   pace = 1;
   /** Client-only UI state (never sent over the network). */
@@ -175,7 +192,7 @@ export class Battalion {
     this.az = this.tz = this.oz = this.cz = z;
     this.width = UNIT_STATS[type].width;
   }
-  get spacing() { return UNIT_STATS[this.type].spacing; }
+  get spacing() { return this.loose ? UNIT_STATS[this.type].spacing * 1.8 : UNIT_STATS[this.type].spacing; }
   get files() { return Math.max(1, Math.min(this.width, this.count)); }
   get ranks() { return Math.max(1, Math.ceil(this.count / this.files)); }
   get frontage() { return this.files * this.spacing; }
@@ -268,6 +285,10 @@ export class Sim {
   buildings: Building[] = [];
   villages: Village[];
   sites: Site[];
+  /** Town walls on this battlefield. */
+  ring: WallRing | null = null;
+  /** Houses and the like: soldiers step around them, nothing else. */
+  obstacles: { x: number; z: number; radius: number; yaw: number }[] = [];
   builders: Builder[] = [];
   private nextBuilderId = 0;
   /** Buildings waiting for a builder to start them. */
@@ -573,8 +594,9 @@ export class Sim {
     x = Math.max(-HALF + 3, Math.min(HALF - 3, x));
     z = Math.max(-HALF + 3, Math.min(HALF - 3, z));
     b.odx = b.dx = dx / len; b.odz = b.dz = dz / len;
-    if (width) b.width = Math.max(1, Math.round(width));
+    if (width) this.setWidth(b, width);
     b.tx = b.ox = x; b.tz = b.oz = z;
+    b.target = b.targetBld = -1;
     b.mode = attack ? 'attack' : 'move';
     if (b.forming) {
       b.forming = false;
@@ -582,7 +604,38 @@ export class Sim {
     }
   }
 
-  setWidth(b: Battalion, width: number) { b.width = Math.max(1, Math.round(width)); }
+  setWidth(b: Battalion, width: number) { const w = Math.max(1, Math.round(width)); if (b.wide) b.wide = w; else b.width = w; }
+
+  /** Go after one enemy battalion until it is gone. */
+  orderAttack(b: Battalion, e: Battalion) {
+    if (!b.alive || !e.alive || e.team === b.team) return;
+    this.orderMove(b, e.cx, e.cz, e.cx - b.cx, e.cz - b.cz, undefined, true);
+    b.target = e.id;
+  }
+  /** Bring one building (or a gate, or a stretch of wall) down. */
+  orderAttackBuilding(b: Battalion, bl: Building) {
+    if (!b.alive || !bl.alive || bl.team === b.team) return;
+    this.orderMove(b, bl.x, bl.z, bl.x - b.cx, bl.z - b.cz, undefined, true);
+    b.targetBld = bl.id;
+  }
+  /** Stop and stand here. */
+  orderHalt(b: Battalion) {
+    if (!b.alive || b.forming) return;
+    this.orderMove(b, b.ax, b.az, b.dx, b.dz);
+    b.mode = 'idle'; b.run = false;
+  }
+
+  /** Put finished town walls around (x, z), main gate towards (fx, fz). */
+  raiseWalls(team: number, x: number, z: number, r: number, fx: number, fz: number) {
+    const ring = this.ring = new WallRing(team, x, z, r, fx, fz);
+    for (let k = 0; k < WALL_PARTS; k++) {
+      const a = ring.angleOf(k), p = ring.point(a, r), q = ring.point(a, r + 1);
+      const b = new Building(this.buildings.length, team, WallRing.isGate(k) ? BT.Gate : BT.Wall, p.x, p.z, -1, 1);
+      b.progress = 1; b.hp = b.maxHp; b.fx = q.x - p.x; b.fz = q.z - p.z;
+      this.buildings.push(b); ring.parts.push(b);
+    }
+    return ring;
+  }
 
   /** Where newly finished battalions march (null = stage in front of their own base). */
   setRally(teamId: number, x: number | null, z = 0) {
@@ -649,7 +702,7 @@ export class Sim {
   }
 
   /** Move a group of battalions, keeping their relative arrangement. */
-  orderGroupMove(group: Battalion[], x: number, z: number, attack = false) {
+  orderGroupMove(group: Battalion[], x: number, z: number, attack = false, face?: { x: number; z: number }) {
     if (!group.length) return;
     let gx = 0, gz = 0, fx = 0, fz = 0;
     for (const b of group) { gx += b.ax; gz += b.az; fx += b.dx; fz += b.dz; }
@@ -659,6 +712,7 @@ export class Sim {
     const fl = Math.hypot(fx, fz) || 1;
     fx /= fl; fz /= fl;
     if (dist < 6) { ndx = fx; ndz = fz; } else { ndx /= dist; ndz /= dist; }
+    if (face) { const l = Math.hypot(face.x, face.z) || 1; ndx = face.x / l; ndz = face.z / l; }
     const a = Math.atan2(ndx, ndz) - Math.atan2(fx, fz);
     const c = Math.cos(a), s = Math.sin(a);
     for (const b of group) {
@@ -727,6 +781,7 @@ export class Sim {
     b.hp -= amt;
     if (b.hp > 0) return;
     b.alive = false;
+    if (b.type >= BT.Wall && this.ring) this.ring.breaches++;
     const t = this.teams[b.team];
     if (b.slot >= 0) t.layout[b.slot].used = -1;
     if (b.prodType >= 0) t.queued[b.prodType] -= b.prodCount;
@@ -789,6 +844,7 @@ export class Sim {
     b.cx = b.ax - b.dx * half;
     b.cz = b.az - b.dz * half;
     b.radius = Math.hypot(b.frontage, b.depth) / 2;
+    if (this.ring) b.inside = this.ring.inside(b.cx, b.cz);
   }
 
   /**
@@ -830,7 +886,46 @@ export class Sim {
   private gapToBuilding(a: Battalion, bl: Building) {
     const dx = bl.x - a.cx, dz = bl.z - a.cz;
     const d = Math.hypot(dx, dz) || 1e-6;
+    // men hack at a gate with their front rank; engines only need it in range
+    if (bl.type >= BT.Wall) return UNIT_STATS[a.type].ranged ? d - a.extent(dx / d, dz / d) : Math.max(0, Math.hypot(bl.x - a.ax, bl.z - a.az) - 6);
     return d - a.extent(dx / d, dz / d) - bl.radius;
+  }
+
+  /** Standing walls between these two? (Arrows fly over, blades do not reach.) */
+  private walled(b: Battalion, e: Battalion) {
+    const r = this.ring;
+    if (!r || b.inside === e.inside) return false;
+    const gap = (k: number) => !r.parts[k].alive || (r.open && r.parts[k].type === BT.Gate);
+    return !gap(r.index(r.angle(e.cx, e.cz))) && !gap(r.index(r.angle(b.cx, b.cz)));
+  }
+  /** This battalion is outside shut gates. */
+  private shutOut(b: Battalion) { const r = this.ring; return !!r && !r.open && b.team !== r.team && !r.breaches && !r.inside(b.ax, b.az); }
+
+  /** Outside shut gates with orders that lead inside: break in. Returns false when there is nothing to break. */
+  private besiege(b: Battalion) {
+    const r = this.ring!, st = UNIT_STATS[b.type], a = r.angle(b.ax, b.az);
+    const told = b.targetBld >= 0 ? this.buildings[b.targetBld] : undefined;
+    if (b.type === UT.Siege) {
+      const bl = told?.alive && told.type >= BT.Wall ? told : (r.parts[r.index(a)] as Building);
+      const range = st.range * this.teams[b.team].mods.range[b.type], g = this.gapToBuilding(b, bl);
+      b.engageBld = bl.id;
+      this.turnToward(b, bl.x - b.ax, bl.z - b.az, 0.08);
+      if (g > range * 0.92) { const l = Math.hypot(bl.x - b.ax, bl.z - b.az) || 1, k = g - range * 0.85; b.tx = b.ax + ((bl.x - b.ax) / l) * k; b.tz = b.az + ((bl.z - b.az) / l) * k; } else { b.tx = b.ax; b.tz = b.az; }
+      return true;
+    }
+    if (st.ranged) return false;
+    const k = told?.alive && told.type === BT.Gate ? r.parts.indexOf(told) : r.gateNear(a);
+    if (k < 0) return false;
+    const gate = r.parts[k] as Building, o = r.angleOf(k);
+    // room for three battalions at the gate; the rest wait out of bowshot
+    let ahead = 0;
+    const mine = Math.hypot(b.ax - gate.x, b.az - gate.z);
+    for (const q of this.batList) if (q !== b && q.team === b.team && q.engageBld === gate.id && q.type !== UT.Siege && Math.hypot(q.ax - gate.x, q.az - gate.z) < mine) ahead++;
+    b.engageBld = gate.id;
+    const p = ahead < 3 ? r.point(o, r.r + 1.6 + ahead * 0.8, [0, -4, 4][ahead]) : r.point(o, r.r + 44, ((b.id % 5) - 2) * 26);
+    b.tx = p.x; b.tz = p.z;
+    this.turnToward(b, gate.x - b.ax, gate.z - b.az, 0.08);
+    return true;
   }
 
   /** Decide what each battalion is fighting and where its anchor should go. */
@@ -840,6 +935,16 @@ export class Sim {
     const mods = this.teams[b.team].mods;
     const range = st.range * mods.range[b.type];
     const reach = MELEE_REACH[b.type];
+    const told = b.target >= 0 ? this.bats[b.target] : undefined;
+    if (b.target >= 0 && (!told || !told.alive || !told.count)) { b.target = -1; this.orderHalt(b); }
+    if (b.targetBld >= 0 && (!this.buildings[b.targetBld].alive || this.buildings[b.targetBld].team === b.team)) {
+      // a fallen gate is there to go through; after anything else they stand and wait
+      const wall = this.buildings[b.targetBld].type >= BT.Wall && !!this.ring;
+      b.targetBld = -1;
+      if (wall && UNIT_STATS[b.type].ranged) this.orderHalt(b);
+    }
+    if (told && b.target >= 0) { b.ox = told.cx; b.oz = told.cz; b.mode = 'attack'; }
+    const ring = this.ring;
 
     // nearest enemy formation
     let near: Battalion | null = null, nearGap = Infinity;
@@ -852,13 +957,18 @@ export class Sim {
       const qx = e.cx - b.cx, qz = e.cz - b.cz, reach = b.radius + e.radius + 80;
       if (qx * qx + qz * qz > reach * reach) continue;
       const g = this.gap(b, e);
+      // walls keep blades apart; a unit sent in goes after them only once there is a way through
+      if (ring && !st.ranged && this.walled(b, e) && (b.mode !== 'attack' || g < 4 || (b.team !== ring.team && !ring.open && !ring.breaches))) continue;
       if (e.id === prevId) prevGap = g;
       if (g < nearGap) { nearGap = g; near = e; }
       if (!UNIT_STATS[e.type].ranged && g < threatGap) { threatGap = g; threat = e; }
     }
     // stick with the current opponent unless another is clearly closer (stops target flip-flopping)
     if (prevGap < nearGap + 2.5) { near = this.bats[prevId] ?? near; nearGap = prevGap; }
-    b.melee = near && nearGap < reach ? near.id : -1;
+    b.melee = near && nearGap < reach && !(ring && this.walled(b, near)) ? near.id : -1;
+    // told to attack somebody: nobody else matters until swords cross
+    if (told && b.target >= 0 && b.melee < 0) { near = told; nearGap = this.gap(b, told); }
+    else if (!b.fire && st.ranged && b.melee < 0) near = null;
     b.engageBat = -1; b.engageBld = -1;
 
     // default: head for the ordered spot
@@ -875,11 +985,17 @@ export class Sim {
       return;
     }
 
-    const hold = b.stance === 'hold';
-    const R = hold ? (st.ranged ? range : 0) : st.ranged ? range + 10 : b.mode === 'attack' ? 32 : 24;
+    const goal = told && b.target >= 0 ? told : null;
+    if (ring && this.shutOut(b)) {
+      const wants = b.targetBld >= 0 || (b.mode === 'attack' && (goal ? goal.inside : ring.inside(b.ox, b.oz)));
+      const free = near && nearGap < 32 && !near.inside && !goal;
+      if (wants && !free && !(st.ranged && b.type !== UT.Siege) && this.besiege(b)) return;
+    }
+    const hold = b.stance === 'hold' && !goal;
+    const R = goal ? Infinity : hold ? (st.ranged ? range : 0) : st.ranged ? range + 10 : b.mode === 'attack' ? 32 : 24;
     if (near && nearGap < R) {
       // melee units won't chase far from where they were told to stand
-      const leashOk = st.ranged || b.mode === 'attack' || Math.hypot(near.cx - b.ox, near.cz - b.oz) < 50;
+      const leashOk = !!goal || st.ranged || b.mode === 'attack' || Math.hypot(near.cx - b.ox, near.cz - b.oz) < 50;
       if (leashOk) {
         b.engageBat = near.id;
         const dx = near.cx - b.cx, dz = near.cz - b.cz, d = Math.hypot(dx, dz) || 1;
@@ -888,6 +1004,7 @@ export class Sim {
           const edge = d - near.extent(ux, uz);
           this.turnToward(b, near.cx - b.ax, near.cz - b.az, 0.08);
           if (edge <= range) { b.tx = b.ax; b.tz = b.az; }
+          else if (ring && b.mode !== 'attack' && this.walled(b, near)) { b.engageBat = -1; b.tx = b.ox; b.tz = b.oz; } // nobody leaves the walls for a better shot
           else if (!hold) { b.tx = b.ax + ux * (edge - range * 0.9); b.tz = b.az + uz * (edge - range * 0.9); }
           else { b.engageBat = -1; }
         } else if (!hold) {
@@ -898,11 +1015,13 @@ export class Sim {
         }
       }
     }
-    if (b.engageBat < 0 && !hold) {
+    if (b.engageBat < 0 && (!hold || b.targetBld >= 0) && (b.fire || !st.ranged || b.targetBld >= 0)) {
       let bd = R;
       for (const bl of this.buildings) {
         if (!bl.alive || bl.team === b.team) continue;
-        const g = this.gapToBuilding(b, bl);
+        if (b.targetBld >= 0 ? bl.id !== b.targetBld : bl.type >= BT.Wall) continue;
+        if (ring && !st.ranged && bl.type < BT.Wall && !b.inside && !ring.open && ring.inside(bl.x, bl.z)) continue;
+        const g = b.targetBld >= 0 ? 0 : this.gapToBuilding(b, bl);
         if (g < bd) { bd = g; b.engageBld = bl.id; }
       }
       if (b.engageBld >= 0) {
@@ -945,7 +1064,7 @@ export class Sim {
     const st = UNIT_STATS[b.type];
     const team = this.teams[b.team];
     const mods = team.mods;
-    const dmgMul = mods.dmg[b.type] * team.armsMul * (1 + b.rank * RANK_BONUS);
+    const dmgMul = mods.dmg[b.type] * team.armsMul * (1 + b.rank * RANK_BONUS) * (b.wind < 0.3 ? 0.85 : 1);
     b.cd -= dt;
 
     if (b.melee >= 0) {
@@ -1014,13 +1133,32 @@ export class Sim {
   /** How fast the ground lets formations move (1 = open field). */
   protected goAt(x: number, z: number) { return 1 - this.terrain.forestAt(x, z) * 0.45; }
 
+  /** Where to head next with town walls about; the men narrow their front to file through an opening. */
+  private through(b: Battalion) {
+    const r = this.ring!, w = r.way(b.team, b.ax, b.az, b.tx, b.tz, b.pass);
+    b.pass = w.pass;
+    if (w.near) {
+      const fit = Math.max(1, Math.floor((r.half(w.pass) * 2) / b.spacing));
+      if (!b.wide && b.width > fit) { b.wide = b.width; b.width = fit; }
+      this.turnToward(b, w.x - b.ax, w.z - b.az, 0.16);
+    } else if (b.wide && (r.inside(b.ax - b.dx * b.depth, b.az - b.dz * b.depth) === r.inside(b.ax, b.az) || b.melee >= 0)) {
+      b.width = b.wide; b.wide = 0;
+      if (b.mode === 'move') { b.dx = b.odx; b.dz = b.odz; }
+    }
+    return { tx: w.x, tz: w.z };
+  }
+
   private move(b: Battalion, dt: number) {
-    const dx = b.tx - b.ax, dz = b.tz - b.az;
+    const way = this.ring ? this.through(b) : b;
+    const dx = way.tx - b.ax, dz = way.tz - b.az;
     const d = Math.hypot(dx, dz);
     b.moving = d > 0.05;
+    const running = b.run && b.moving && b.melee < 0;
+    if (running) { b.wind -= dt / RUN.seconds; if (b.wind <= 0) { b.wind = 0; b.run = false; } } else if (b.wind < 1 && b.melee < 0) b.wind = Math.min(1, b.wind + dt / RUN.rest);
     if (!b.moving) return;
     const mods = this.teams[b.team].mods;
     let spd = UNIT_STATS[b.type].speed * mods.speed * mods.speedT[b.type] * 0.92 * this.goAt(b.ax, b.az) * b.pace;
+    if (running) spd *= RUN.speed;
     if (b.melee >= 0) spd *= 0.25; // shoving
     const s = Math.min(d, spd * dt);
     b.ax += (dx / d) * s;

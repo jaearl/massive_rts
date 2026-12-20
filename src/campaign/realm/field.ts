@@ -21,7 +21,17 @@ export function groundName(p: Place, town: boolean) {
 const smooth = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 export function fieldTerrain(s: FieldSpec): Terrain {
-  return new Terrain(s.seed, { fill(t) {
+  return new Terrain(s.seed, { fill(t) { for (const _ of fill(t, s)) { /* all at once */ } } });
+}
+/** The same in slices of a few ms, for when somebody is watching the map meanwhile. */
+export function* fieldTerrainSlowly(s: FieldSpec): Generator<void, Terrain> {
+  const t = new Terrain(s.seed, { fill() { /* below */ } });
+  yield* fill(t, s);
+  return t;
+}
+
+function* fill(t: Terrain, s: FieldSpec): Generator<void> {
+  {
     // noise on a 4 m grid, interpolated to the terrain's 2 m: four times cheaper and just as smooth
     const n = t.n, c = (n >> 1) + 2, P = s.place;
     const H = new Float32Array(c * c), F = new Float32Array(c * c);
@@ -33,7 +43,9 @@ export function fieldTerrain(s: FieldSpec): Terrain {
     const off = s.town ? 125 : 10;
     const rside = s.town && (-rd.z * s.town.x + rd.x * s.town.z) > 0 ? -1 : 1;
     const wood = 0.62 - Math.min(0.22, P.forest * 0.34);
-    for (let j = 0; j < c; j++) for (let i = 0; i < c; i++) {
+    for (let j = 0; j < c; j++) {
+      if (j % 30 === 29) yield;
+      for (let i = 0; i < c; i++) {
       const x = -t.extent + i * 4, z = -t.extent + j * 4;
       let h = fbm(x / 130, z / 130, s.seed) * amp - amp * 0.36;
       h += Math.pow(fbm(x / 50 + 9, z / 50 - 3, s.seed + 5, 3), 2) * (5 + hilly * 4);
@@ -62,11 +74,13 @@ export function fieldTerrain(s: FieldSpec): Terrain {
       if (h > 22) f *= 0.4;
       h -= smooth(t.extent - 14, t.extent, edge) * (h + 6);
       H[j * c + i] = h; F[j * c + i] = Math.max(0, Math.min(1, f));
+      }
     }
+    yield;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const a = (j >> 1) * c + (i >> 1), u = (i & 1) / 2, v = (j & 1) / 2, k = j * n + i;
       const mix = (A: Float32Array) => (A[a] * (1 - u) + A[a + 1] * u) * (1 - v) + (A[a + c] * (1 - u) + A[a + c + 1] * u) * v;
       t.heights[k] = mix(H); t.forest[k] = mix(F);
     }
-  } });
+  }
 }
