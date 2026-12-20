@@ -1,7 +1,8 @@
-// Battlefield controls: selection, battalion cards and labels, formation dragging, hotkeys and the order overlay.
+// Battlefield controls in the manner of the classic battle games: left button selects, right button orders (drag to draw the line,
+// double-click to run, click an enemy to attack). Also selection, battalion cards and labels, formation dragging, hotkeys and the order overlay.
 // Everything is local to this player (team 0). Used by the main game and by the campaign prototypes.
-import { BUILDING_STATS, FOUND_COST, RANK_NAMES, TEAM_COLORS, UNIT_ICONS, UNIT_NAMES, UNIT_SHORT } from '../core/config';
-import { Battalion, Sim, Stance, planLine } from '../core/sim';
+import { BT, BUILDING_STATS, FOUND_COST, RANK_NAMES, TEAM_COLORS, UNIT_ICONS, UNIT_NAMES, UNIT_SHORT, UNIT_STATS } from '../core/config';
+import { Battalion, Building, Sim, Stance, planLine } from '../core/sim';
 import { centroid, formArmy, formArmyAlong, isMixed, planArmyAlong } from '../core/tactics';
 import { bannerTop } from '../render/effects';
 import { LineBatch, SlotMarks } from '../render/overlay';
@@ -32,6 +33,8 @@ export interface Controls {
   drawOverlay(): void;
   /** Refresh labels, cards and buttons. Call after view.render. */
   update(): void;
+  /** Which way the mouse pushes the camera from the edge of the screen (-1, 0, 1). */
+  edge(): { x: number; z: number };
   /** Remove all DOM, listeners and the overlay mesh. */
   dispose(): void;
 }
@@ -53,20 +56,47 @@ export function battleControls(o: ControlOptions): Controls {
   // ---------------------------------------------------------------- selection
   const selected = () => world.batList.filter((b) => b.selected && b.team === 0 && b.count);
   const groups: number[][] = Array.from({ length: 10 }, () => []);
+  /** Locked groups: clicking one member selects them all. */
+  let locks: Set<number>[] = [];
+  const mates = (b: Battalion) => { const g = locks.find((l) => l.has(b.id)); return g ? world.batList.filter((q) => g.has(q.id) && q.count) : [b]; };
   function select(bs: Battalion[], add = false) {
     if (!add) for (const b of world.batList) b.selected = false;
     for (const b of bs) b.selected = true;
   }
+  const toggle = (b: Battalion) => { const on = !b.selected; for (const q of mates(b)) q.selected = on; };
   function setStance(s: Stance) { for (const b of selected()) b.stance = s; }
+  /** Commands for the selection: the button lights up when everybody does it. */
+  const every = (f: (b: Battalion) => boolean) => { const l = selected(); return l.length > 0 && l.every(f); };
+  const guard = () => setStance(every((b) => b.stance === 'hold') ? 'aggressive' : 'hold');
+  const skirmish = () => { const on = !every((b) => b.stance === 'skirmish' || !UNIT_STATS[b.type].ranged); for (const b of selected()) if (UNIT_STATS[b.type].ranged) b.stance = on ? 'skirmish' : 'aggressive'; };
+  const run = () => { const on = !every((b) => b.run); for (const b of selected()) b.run = on && b.wind > 0.05; };
+  const loose = () => { const on = !every((b) => b.loose); for (const b of selected()) b.loose = on; };
+  const fire = () => { const on = !every((b) => b.fire); for (const b of selected()) b.fire = on; };
+  const halt = () => { for (const b of selected()) world.orderHalt(b); };
+  const lock = () => {
+    const l = selected(), g = locks.find((q) => l.length > 0 && l.every((b) => q.has(b.id)));
+    if (g) locks = locks.filter((q) => q !== g);
+    else if (l.length > 1) { for (const q of locks) for (const b of l) q.delete(b.id); locks = [...locks.filter((q) => q.size > 1), new Set(l.map((b) => b.id))]; }
+  };
 
   // ---------------------------------------------------------------- bottom bar: battalion cards
   const toolbar = el('div', 'toolbar', bottom);
-  const stanceBtns: Record<string, HTMLButtonElement> = {};
-  for (const [s, label, key] of [['aggressive', 'Aggressive', 'G'], ['hold', 'Hold line', 'H'], ['skirmish', 'Skirmish', 'K']] as [Stance, string, string][]) {
+  const lamps: [HTMLButtonElement, (b: Battalion) => boolean][] = [];
+  const command = (label: string, key: string, tip: string, fn: () => void, lamp?: (b: Battalion) => boolean) => {
     const b = el('button', '', toolbar, `${label} <kbd>${key}</kbd>`) as HTMLButtonElement;
-    b.onclick = () => setStance(s);
-    stanceBtns[s] = b;
-  }
+    b.title = tip;
+    b.onclick = () => { fn(); b.blur(); };
+    if (lamp) lamps.push([b, lamp]);
+    return b;
+  };
+  command('Halt', '⌫', 'Stop and stand here (Backspace)', halt);
+  command('Run', 'R', 'Run or walk. Running tires men out, and tired men fight worse. Double right-click also orders a run', run, (b) => b.run);
+  command('Guard', 'G', 'Hold the ordered place: do not chase anybody', guard, (b) => b.stance === 'hold');
+  command('Skirmish', 'K', 'Archers and engines back away from anybody who comes close', skirmish, (b) => b.stance === 'skirmish');
+  command('Fire at will', 'F', 'Shoot at whatever comes into range. Off: only at what you point out', fire, (b) => b.fire);
+  command('Loose', 'L', 'Open order: arrows and stones do less harm, but the line is thinner', loose, (b) => b.loose);
+  const lockBtn = command('Lock group', 'Ctrl+G', 'Clicking one of them selects all of them', lock);
+  command('Battle line', 'J', 'Form a line here: foot in front, archers behind, horse on the wings', () => reform());
   const wider = el('button', '', toolbar, 'Wider ↔') as HTMLButtonElement;
   wider.onclick = () => { for (const b of selected()) { world.setWidth(b, Math.min(b.count, Math.round(b.width * 1.3) + 1)); } };
   const deeper = el('button', '', toolbar, 'Deeper ↕') as HTMLButtonElement;
@@ -80,9 +110,9 @@ export function battleControls(o: ControlOptions): Controls {
   on(window, 'mouseup', () => { showPlaces = false; });
   on(window, 'blur', () => { showPlaces = false; });
   const foundBtn = el('button', '', toolbar, `Found base <kbd>T</kbd>`) as HTMLButtonElement;
-  const rallyBtn = el('button', '', toolbar, 'Rally point <kbd>R</kbd>') as HTMLButtonElement;
+  const rallyBtn = el('button', '', toolbar, 'Rally point <kbd>O</kbd>') as HTMLButtonElement;
   if (!econ) { foundBtn.remove(); rallyBtn.remove(); }
-  rallyBtn.title = 'Click, then click the ground: new battalions march there. Shift+R or right-click the button clears it.';
+  rallyBtn.title = 'Click, then click the ground: new battalions march there. Shift+O or right-click the button clears it.';
   let placingRally = false;
   rallyBtn.onclick = () => { placingRally = !placingRally; rallyBtn.classList.toggle('armed', placingRally); };
   rallyBtn.oncontextmenu = (e) => { e.preventDefault(); world.setRally(0, null); };
@@ -92,9 +122,10 @@ export function battleControls(o: ControlOptions): Controls {
   const cards = el('div', 'cards', bottom);
   dom.push(toolbar, cards);
   let cardKey = '';
-  const cardEls = new Map<number, { root: HTMLElement; count: HTMLElement; fill: HTMLElement; rank: HTMLElement; state: string }>();
+  const cardEls = new Map<number, { root: HTMLElement; count: HTMLElement; fill: HTMLElement; rank: HTMLElement; wind: HTMLElement; grp: HTMLElement; state: string }>();
   const stars = (n: number) => '★'.repeat(n);
-  let lastClick = { id: -1, t: 0 };
+  let lastClick = { id: -1, t: 0 }, anchor = -1;
+  const groupOf = (b: Battalion) => { const n = groups.findIndex((g) => g.includes(b.id)); return `${n > 0 ? n : ''}${locks.some((l) => l.has(b.id)) ? '⛓' : ''}`; };
   function refreshCards() {
     const mine = world.teamBattalions(0).filter((b) => !o.cardFilter || o.cardFilter(b)).sort((a, b) => a.type - b.type || a.num - b.num);
     const key = mine.map((b) => b.id).join(',');
@@ -109,24 +140,29 @@ export function battleControls(o: ControlOptions): Controls {
         const count = el('div', 'card-count', root);
         const bar = el('div', 'card-bar', root);
         const fill = el('div', 'card-fill', bar);
-        const rank = el('div', 'card-rank', root);
+        const rank = el('div', 'card-rank', root), wind = el('div', 'card-wind', root), grp = el('div', 'card-grp', root);
         root.title = UNIT_SHORT[b.type];
         root.onmousedown = (e) => {
           e.stopPropagation();
           const now = performance.now();
           if (lastClick.id === b.id && now - lastClick.t < 350) cam.lookAt(b.cx, b.cz);
           lastClick = { id: b.id, t: now };
-          if (e.ctrlKey) select(world.teamBattalions(0).filter((o) => o.type === b.type && !o.forming), e.shiftKey);
-          else if (e.shiftKey) b.selected = !b.selected; else select([b]);
+          if (e.ctrlKey) toggle(b);
+          else if (e.shiftKey && anchor >= 0) {
+            // everything between the last clicked card and this one
+            const ids = mine.map((q) => q.id), i = ids.indexOf(anchor), j = ids.indexOf(b.id);
+            if (i >= 0) select(ids.slice(Math.min(i, j), Math.max(i, j) + 1).map((id) => world.bats[id]).filter((q): q is Battalion => !!q), true);
+          } else select(mates(b));
+          if (!e.shiftKey) anchor = b.id;
         };
-        cardEls.set(b.id, { root, count, fill, rank, state: '' });
+        cardEls.set(b.id, { root, count, fill, rank, wind, grp, state: '' });
       }
     }
     for (const b of mine) {
       const c = cardEls.get(b.id);
       if (!c) continue;
       // only touch the DOM when something changed (hundreds of cards in big games)
-      const state = `${b.selected ? 1 : 0}${b.forming ? 1 : 0}${b.engageBat >= 0 || b.engageBld >= 0 ? 1 : 0}|${b.count}|${b.rank}`;
+      const state = `${b.selected ? 1 : 0}${b.forming ? 1 : 0}${b.engageBat >= 0 || b.engageBld >= 0 ? 1 : 0}|${b.count}|${b.rank}|${Math.round(b.wind * 12)}|${groupOf(b)}`;
       if (c.state === state) continue;
       c.state = state;
       c.root.classList.toggle('selected', b.selected);
@@ -135,10 +171,13 @@ export function battleControls(o: ControlOptions): Controls {
       c.count.textContent = String(b.count);
       c.rank.textContent = stars(b.rank);
       c.root.title = `${UNIT_NAMES[b.type]} #${b.num} · ${RANK_NAMES[b.rank]} · ${b.kills} kills`;
+      c.wind.style.width = `${b.wind * 100}%`; c.wind.classList.toggle('low', b.wind < 0.3);
+      c.grp.textContent = groupOf(b);
       c.fill.style.width = `${Math.min(100, (b.count / world.batSize(b.type)) * 100)}%`;
     }
     const sel = selected();
-    for (const s of Object.keys(stanceBtns)) stanceBtns[s].classList.toggle('active', sel.length > 0 && sel.every((b) => b.stance === s));
+    for (const [btn, on] of lamps) btn.classList.toggle('active', sel.length > 0 && sel.every(on));
+    lockBtn.classList.toggle('active', sel.length > 0 && locks.some((l) => sel.every((b) => l.has(b.id))));
   }
 
   // ---------------------------------------------------------------- floating battalion labels
@@ -172,8 +211,58 @@ export function battleControls(o: ControlOptions): Controls {
   let leftDown: { x: number; y: number } | null = null;
   let rightDown: { x: number; y: number; gx: number; gz: number } | null = null;
   let rightCur: { gx: number; gz: number } | null = null;
-  let ctrl = false, alt = false;
-  let cursor = { x: 0, y: 0 };
+  let ctrl = false, alt = false, shift = false;
+  let cursor = { x: 0, y: 0 }, inView = false, edgeT = 0, lastFrame = 0;
+  let lastLeft = { t: 0, id: -1 }, lastRight = { t: 0, x: 0, y: 0 };
+  /** What the mouse is over. */
+  let over: { bat?: Battalion; bld?: Building } = {};
+  /** The battalion under a screen point (its ranks, or its banner), or an enemy building. */
+  function under(x: number, y: number): { bat?: Battalion; bld?: Building } {
+    let best: Battalion | undefined, bd = Infinity;
+    if (cam.dist < 420) for (const b of world.batList) {
+      if (!b.count || b.forming) continue;
+      const p = view.project(b.cx, view.heightAt(b.cx, b.cz) + bannerTop(cam.dist), b.cz);
+      if (!p) continue;
+      const d = Math.hypot(p.x - x, (p.y + 8 - y) * 1.2);
+      if (d < 20 && d < bd) { bd = d; best = b; }
+    }
+    if (best) return { bat: best };
+    const g = view.pick(x, y);
+    if (!g) return {};
+    bd = Math.max(1.5, cam.dist * 0.012);
+    for (const b of world.batList) {
+      if (!b.count || b.forming) continue;
+      const dx = g.x - b.cx, dz = g.z - b.cz, d = Math.max(Math.abs(dx * b.dx + dz * b.dz) - b.depth / 2, Math.abs(-dx * b.dz + dz * b.dx) - b.frontage / 2);
+      if (d < bd) { bd = d; best = b; }
+    }
+    if (best) return { bat: best };
+    let bld: Building | undefined, d0 = 2 + cam.dist * 0.01;
+    for (const b of world.buildings) if (b.alive && b.team !== 0) { const d = Math.hypot(b.x - g.x, b.z - g.z) - (b.type === BT.Wall ? 9 : BUILDING_STATS[b.type].radius); if (d < d0) { d0 = d; bld = b; } }
+    return bld ? { bld } : {};
+  }
+  const tip = el('div', 'unittip hidden', document.body);
+  dom.push(tip);
+  const doing = (b: Battalion) => b.melee >= 0 ? 'fighting hand to hand' : b.engageBat >= 0 && UNIT_STATS[b.type].ranged ? 'shooting' : b.engageBld >= 0 ? 'attacking a building' : b.target >= 0 ? 'going in to attack' : b.moving ? (b.run ? 'running' : 'marching') : b.stance === 'hold' ? 'on guard' : 'standing by';
+  const breath = (b: Battalion) => (b.wind > 0.8 ? 'fresh' : b.wind > 0.5 ? 'warmed up' : b.wind >= 0.3 ? 'winded' : 'exhausted');
+  let hoverAt = 0;
+  function hover() {
+    const now = performance.now();
+    if (now < hoverAt) return;
+    hoverAt = now + 60;
+    over = inView && active() && !leftDown && !rightDown ? under(cursor.x, cursor.y) : {};
+    const { bat, bld } = over, foe = (bat && bat.team !== 0) || bld, armed = selected().length > 0;
+    const cur = foe && armed ? 'crosshair' : bat?.team === 0 ? 'pointer' : 'default';
+    if (canvas.style.cursor !== cur) canvas.style.cursor = cur;
+    const t = bat ? `<b>${UNIT_NAMES[bat.type]}</b> ${bat.team === 0 ? '#' + bat.num : ''}${bat.rank ? ' ' + stars(bat.rank) : ''}<br>${bat.count} men · ${bat.kills} kills<br>${doing(bat)}${bat.team === 0 ? ' · ' + breath(bat) : ''}`
+      : bld ? `<b>${BUILDING_STATS[bld.type].name}</b><br>${Math.round((bld.hp / bld.maxHp) * 100)}% standing${bld.type === BT.Wall ? '<br>only engines can break it' : ''}` : '';
+    tip.classList.toggle('hidden', !t);
+    if (!t) return;
+    if (tip.innerHTML !== t) tip.innerHTML = t;
+    tip.style.transform = `translate(${Math.min(innerWidth - 210, cursor.x + 18)}px, ${Math.min(innerHeight - 80, cursor.y + 20)}px)`;
+  }
+  let gone = true;
+  on(document.documentElement, 'mouseleave', () => { inView = false; gone = true; });
+  on(window, 'mousemove', () => { gone = false; });
   on(canvas, 'contextmenu', (e) => e.preventDefault());
   on(canvas, 'mousedown', (e) => {
     if (e.button === 0 && placingRally) {
@@ -189,8 +278,8 @@ export function battleControls(o: ControlOptions): Controls {
     }
   });
   on(window, 'mousemove', (e) => {
-    ctrl = e.ctrlKey; alt = e.altKey;
-    cursor = { x: e.clientX, y: e.clientY };
+    ctrl = e.ctrlKey; alt = e.altKey; shift = e.shiftKey;
+    cursor = { x: e.clientX, y: e.clientY }; inView = e.target === canvas;
     if (leftDown && Math.hypot(e.clientX - leftDown.x, e.clientY - leftDown.y) > 5) {
       box.classList.remove('hidden');
       Object.assign(box.style, {
@@ -210,39 +299,45 @@ export function battleControls(o: ControlOptions): Controls {
         const y0 = Math.min(e.clientY, leftDown.y), y1 = Math.max(e.clientY, leftDown.y);
         const hit = world.teamBattalions(0).filter((b) => {
           const p = view.project(b.cx, view.heightAt(b.cx, b.cz), b.cz);
-          return p && p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1;
+          const q = view.project(b.cx, view.heightAt(b.cx, b.cz) + bannerTop(cam.dist), b.cz);
+          return [p, q].some((r) => r && r.x >= x0 && r.x <= x1 && r.y >= y0 && r.y <= y1);
         });
-        select(hit, e.shiftKey);
+        select(hit.flatMap(mates), e.shiftKey || e.ctrlKey);
         box.classList.add('hidden');
       } else if (e.target === canvas) {
-        const g = view.pick(e.clientX, e.clientY);
-        let best: Battalion | undefined, bd = 2.5;
-        if (g) {
-          // hit-test formation rectangles (battalion state only, no soldier data needed)
-          for (const b of world.teamBattalions(0)) {
-            const dx = g.x - b.cx, dz = g.z - b.cz;
-            const along = Math.abs(dx * b.dx + dz * b.dz) - b.depth / 2;
-            const across = Math.abs(-dx * b.dz + dz * b.dx) - b.frontage / 2;
-            const d = Math.max(along, across);
-            if (d < bd) { bd = d; best = b; }
-          }
-        }
-        if (best) { if (e.shiftKey) best.selected = !best.selected; else select([best]); }
-        else if (!e.shiftKey) select([]);
+        const b = under(e.clientX, e.clientY).bat, now = performance.now();
+        if (b?.team === 0) {
+          // a second click takes every unit of that kind in view
+          if (lastLeft.id === b.id && now - lastLeft.t < 350) select(world.teamBattalions(0).filter((q) => q.type === b.type && !q.forming && onScreen(q)), true);
+          else if (e.shiftKey || e.ctrlKey) toggle(b); else select(mates(b));
+          lastLeft = { id: b.id, t: now };
+        } else if (!e.shiftKey && !e.ctrlKey) select([]);
       }
       leftDown = null;
     }
     if (e.button === 2 && rightDown) {
-      const sel = selected();
+      const sel = selected(), now = performance.now();
       if (sel.length) {
+        const twice = now - lastRight.t < 380 && Math.hypot(e.clientX - lastRight.x, e.clientY - lastRight.y) < 14;
+        const t = rightCur ? {} : under(e.clientX, e.clientY);
         if (rightCur) {
-          if (isMixed(sel) && !e.altKey) formArmyAlong(world, sel, rightDown.gx, rightDown.gz, rightCur.gx, rightCur.gz, e.ctrlKey);
+          if (e.altKey) world.orderGroupMove(sel, rightDown.gx, rightDown.gz, e.ctrlKey, { x: rightCur.gx - rightDown.gx, z: rightCur.gz - rightDown.gz });
+          else if (isMixed(sel) && !e.shiftKey) formArmyAlong(world, sel, rightDown.gx, rightDown.gz, rightCur.gx, rightCur.gz, e.ctrlKey);
           else world.orderLine(sel, rightDown.gx, rightDown.gz, rightCur.gx, rightCur.gz, e.ctrlKey);
-        } else world.orderGroupMove(sel, rightDown.gx, rightDown.gz, e.ctrlKey);
+        } else if (twice) { /* the same order again, at the double */ } else if (t.bat && t.bat.team !== 0) for (const b of sel) world.orderAttack(b, t.bat);
+        else if (t.bld) for (const b of sel) world.orderAttackBuilding(b, t.bld);
+        else world.orderGroupMove(sel, rightDown.gx, rightDown.gz, e.ctrlKey);
+        for (const b of sel) b.run = twice && b.wind > 0.05;
+        if (!rightCur) flash.push({ x: rightDown.gx, z: rightDown.gz, t: now, foe: !!t.bld || (!!t.bat && t.bat.team !== 0) });
+        lastRight = { t: now, x: e.clientX, y: e.clientY };
       }
       rightDown = null; rightCur = null;
     }
   });
+
+  const onScreen = (b: Battalion) => { const p = view.project(b.cx, view.heightAt(b.cx, b.cz), b.cz); return !!p && p.x > 0 && p.y > 0 && p.x < innerWidth && p.y < innerHeight; };
+  /** Rings that close on the spot an order was given. */
+  const flash: { x: number; z: number; t: number; foe: boolean }[] = [];
 
   // ---------------------------------------------------------------- keys
   on(window, 'keydown', (e) => {
@@ -252,21 +347,25 @@ export function battleControls(o: ControlOptions): Controls {
     const k = e.key.toLowerCase();
     if (k === ' ') { e.preventDefault(); showPlaces = true; }
     if (k === 'a' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); selectAll(); }
-    if (k === 'g') setStance('aggressive');
-    if (k === 'h') setStance('hold');
-    if (k === 'k') setStance('skirmish');
+    if (k === 'g') { if (e.ctrlKey) { e.preventDefault(); lock(); } else guard(); }
+    if (k === 'k') skirmish();
+    if (k === 'backspace') { e.preventDefault(); halt(); }
+    if (k === 'r' && !e.ctrlKey) run();
+    if (k === 'l' && !e.ctrlKey) loose();
+    if (k === 'f' && !e.ctrlKey) fire();
     if (k === 'escape') { select([]); placingRally = false; rallyBtn.classList.remove('armed'); }
-    if (k === 'f') reform();
+    if (k === 'j') reform();
     if (econ && k === 't') foundBase();
-    if (econ && k === 'r' && !e.ctrlKey) { if (e.shiftKey) world.setRally(0, null); else setRally(); }
+    if (econ && k === 'o' && !e.ctrlKey) { if (e.shiftKey) world.setRally(0, null); else setRally(); }
     if (k === 'v') view.setStyle(view.style === 'lowpoly' ? 'voxel' : 'lowpoly');
     if (k === 'b') view.setShadows(!view.shadows);
-    if (/^[1-9]$/.test(k)) {
-      const n = Number(k);
-      if (e.ctrlKey) { e.preventDefault(); groups[n] = selected().map((b) => b.id); }
+    const digit = /^Digit([1-9])$/.exec(e.code)?.[1] ?? (/^[1-9]$/.test(k) ? k : null);
+    if (digit) {
+      const n = Number(digit);
+      if (e.ctrlKey) { e.preventDefault(); const ids = selected().map((b) => b.id); for (const g of groups) for (const id of ids) { const i = g.indexOf(id); if (i >= 0) g.splice(i, 1); } groups[n] = ids; }
       else {
         const bs = groups[n].map((id) => world.bats[id]).filter((b): b is Battalion => !!b && b.alive);
-        select(bs);
+        select(bs, e.shiftKey);
         if (bs.length && e.repeat === false && (performance.now() - lastGroupKey.t < 350) && lastGroupKey.n === n) {
           cam.lookAt(bs[0].cx, bs[0].cz);
         }
@@ -335,7 +434,7 @@ export function battleControls(o: ControlOptions): Controls {
     if (fresh) { placesAt = performance.now() + 120; marks.begin(); }
     for (const b of world.teamBattalions(0)) {
       if (b.forming || !b.count) continue;
-      const sp = b.spacing, w = Math.min(b.width, b.count), away = Math.hypot(b.ox - b.ax, b.oz - b.az) > 3;
+      const sp = b.spacing, w = Math.min(b.wide || b.width, b.count), away = Math.hypot(b.ox - b.ax, b.oz - b.az) > 3;
       const col = !away ? STAND_COL : b.mode === 'attack' ? ATTACK_COL : ORDER_COL;
       if (fresh) marks.formation(b.ox, b.oz, b.odx, b.odz, b.count, w, sp, col);
       // the front rank stands on the ordered point, so the outline starts half a step ahead of it
@@ -345,11 +444,26 @@ export function battleControls(o: ControlOptions): Controls {
     if (fresh) marks.end();
     marks.mesh.visible = marks.mesh.count > 0;
   }
+  /** Where a group moved as it stands would end up, for the preview. */
+  function groupPlan(g: Battalion[], x: number, z: number, dx: number, dz: number) {
+    const l = Math.hypot(dx, dz) || 1, nx = dx / l, nz = dz / l;
+    let gx = 0, gz = 0, fx = 0, fz = 0;
+    for (const b of g) { gx += b.ax / g.length; gz += b.az / g.length; fx += b.dx; fz += b.dz; }
+    const a = Math.atan2(nx, nz) - Math.atan2(fx, fz), c = Math.cos(a), s = Math.sin(a);
+    return g.map((b) => { const ox = b.ax - gx, oz = b.az - gz; return { b, x: x + ox * c + oz * s, z: z - ox * s + oz * c, fx: nx, fz: nz, width: Math.min(b.width, b.count), back: 0 }; });
+  }
   function drawOverlay() {
     lines.begin();
+    hover();
+    const now = performance.now();
+    while (flash.length && now - flash[0].t > 500) flash.shift();
+    for (const f of flash) lines.circle(f.x, f.z, (1 - (now - f.t) / 500) * cam.dist * 0.03 + 0.4, f.foe ? ATTACK_COL : ORDER_COL);
+    if (over.bat && !over.bat.selected) { const b = over.bat, sp = b.spacing; lines.footprint(b.ax + b.dx * sp / 2, b.az + b.dz * sp / 2, b.dx, b.dz, b.frontage, b.depth, b.team === 0 ? 0xffffff : ATTACK_COL); }
+    if (over.bld) lines.circle(over.bld.x, over.bld.z, over.bld.type >= BT.Wall ? 8 : BUILDING_STATS[over.bld.type].radius + 1, ATTACK_COL);
     const sel = selected();
     if (!active()) showPlaces = false;
-    if (showPlaces) drawPlaces(); else { marks.hide(); placesAt = 0; }
+    const drawing = !!(rightDown && rightCur && sel.length);
+    if (showPlaces) drawPlaces(); else if (!drawing) { marks.hide(); placesAt = 0; }
     if (!showPlaces) for (const b of sel) {
       const sp = b.spacing, w = Math.min(b.width, b.count), rows = Math.ceil(b.count / w);
       if (b.mode !== 'idle' && (!o.orderFilter || o.orderFilter(b))) {
@@ -361,13 +475,16 @@ export function battleControls(o: ControlOptions): Controls {
     if (rightDown && rightCur && sel.length) {
       const col = ctrl ? ATTACK_COL : 0xffffff;
       lines.seg(rightDown.gx, rightDown.gz, rightCur.gx, rightCur.gz, col);
-      const plan = isMixed(sel) && !alt
+      if (!showPlaces) marks.begin();
+      const plan = alt ? groupPlan(sel, rightDown.gx, rightDown.gz, rightCur.gx - rightDown.gx, rightCur.gz - rightDown.gz) : isMixed(sel) && !shift
         ? planArmyAlong(world, sel, rightDown.gx, rightDown.gz, rightCur.gx, rightCur.gz)
         : planLine(sel, rightDown.gx, rightDown.gz, rightCur.gx, rightCur.gz);
       for (const p of plan) {
         const sp = p.b.spacing, rows = Math.ceil(p.b.count / p.width);
-        lines.footprint(p.x, p.z, p.fx, p.fz, p.width * sp, rows * sp, col);
+        lines.footprint(p.x + p.fx * sp / 2, p.z + p.fz * sp / 2, p.fx, p.fz, p.width * sp, rows * sp, col);
+        if (!showPlaces) marks.formation(p.x, p.z, p.fx, p.fz, p.b.count, p.width, sp, ctrl ? ATTACK_COL : 0xffffff);
       }
+      if (!showPlaces) marks.end();
     }
     if (econ) lines.circle(me.rallyX, me.rallyZ, 6, TEAM_COLORS[0]);
     if (me.rally) {
@@ -387,6 +504,15 @@ export function battleControls(o: ControlOptions): Controls {
 
   return {
     selected, select, drawOverlay,
+    edge() {
+      // the mouse resting against the edge of the window pushes the camera
+      const now = performance.now(), dt = now - lastFrame, M = 3;
+      lastFrame = now;
+      const x = cursor.x <= M ? -1 : cursor.x >= innerWidth - 1 - M ? 1 : 0, z = cursor.y <= M ? -1 : cursor.y >= innerHeight - 1 - M ? 1 : 0;
+      if ((!x && !z) || !document.hasFocus() || !active() || gone || leftDown) { edgeT = 0; return { x: 0, z: 0 }; }
+      edgeT += Math.min(dt, 100);
+      return edgeT > 180 ? { x, z } : { x: 0, z: 0 };
+    },
     update() { updateLabels(); refreshCards(); if (econ) refreshFoundBtn(); },
     dispose() {
       abort.abort();

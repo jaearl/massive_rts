@@ -8,6 +8,9 @@ import { makeLandData } from '../../looks/realistic/ground';
 import { shared } from '../../looks/realistic/menMaterial';
 import { RealisticScene } from '../../looks/realistic/scene';
 import { waterMaterial } from '../../looks/realistic/water';
+import { BT } from '../../core/config';
+import { WALL_PARTS } from '../../core/walls';
+import { cottageGeo, doorGeo, gateGeo, rubbleGeo, wallGeo } from './wallModels';
 
 /** Cloth of towns that belong to nobody: undyed wool. */
 const NEUTRAL_DEEP = new THREE.Color().setRGB(0.3, 0.235, 0.12), NEUTRAL_FLAG = new THREE.Color(0xc2a867);
@@ -27,6 +30,12 @@ export class BattleScene extends RealisticScene {
   declare private town: { x: number; z: number } | null;
   declare private flagCols: THREE.Color[];
   declare private neutral: number;
+  /** Wall, gatehouse, doors shut, doors open, rubble. */
+  declare private walls: THREE.InstancedMesh[] | undefined;
+  declare private houses: THREE.InstancedMesh | undefined;
+  declare private housed: unknown;
+  /** A road across the field (army visits) or out of the town gate. */
+  road: { x: number; z: number; dx: number; dz: number } | null = null;
   private trash: (() => void)[] = [];
   private trashIn = 0;
 
@@ -41,11 +50,18 @@ export class BattleScene extends RealisticScene {
   }
 
   /** Dirt only where a town stands, and no beach at the edge of the field: the country goes on. */
-  private landFor(town: { x: number; z: number } | null) {
-    const t = this.sim.terrain, data = makeLandData(t, []), c = data.ctrl.image.data as unknown as Uint8Array, n = t.n;
+  private *landFor(town: { x: number; z: number } | null): Generator<void, ReturnType<typeof makeLandData>> {
+    const t = this.sim.terrain, data = makeLandData(t, [], false), c = data.ctrl.image.data as unknown as Uint8Array, n = t.n;
+    yield;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const k = (j * n + i) * 4;
-      c[k + 1] = town ? Math.round(255 * Math.min(1, Math.max(0, (88 - Math.hypot(-t.extent + i * t.res - town.x, -t.extent + j * t.res - town.z)) / 40))) : 0;
+      const x = -t.extent + i * t.res, z = -t.extent + j * t.res, R = this.road;
+      let dirt = town ? Math.min(1, Math.max(0, (96 - Math.hypot(x - town.x, z - town.z)) / 40)) : 0;
+      if (R) {
+        const a = (x - R.x) * R.dx + (z - R.z) * R.dz, l = -(x - R.x) * R.dz + (z - R.z) * R.dx + Math.sin(a * 0.021) * Math.min(9, Math.abs(a) * 0.05);
+        if (!town || a > 0) dirt = Math.max(dirt, Math.min(1, Math.max(0, (6.5 - Math.abs(l)) / 3)));
+      }
+      c[k + 1] = Math.round(255 * dirt);
       c[k + 2] = 0;
     }
     return data;
@@ -55,7 +71,8 @@ export class BattleScene extends RealisticScene {
    * Show another battle. A generator so the work can be spread over a few frames behind the clouds:
    * each step takes some tens of milliseconds.
    */
-  *swap(game: Game, town: { x: number; z: number } | null, neutralSide: number): Generator<void> {
+  *swap(game: Game, town: { x: number; z: number } | null, neutralSide: number, road: BattleScene['road'] = null): Generator<void> {
+    this.road = road;
     this.sim = game.sim;
     this.view = game.view;
     this.town = town;
@@ -78,7 +95,7 @@ export class BattleScene extends RealisticScene {
 
     const old = { ground: this.groundMesh, trees: this.treeMesh, grass: this.grass, water: this.water.material as THREE.Material, data: this.data };
     const t = this.sim.terrain;
-    this.data = this.landFor(town);
+    this.data = yield* this.landFor(town);
     yield;
     if (old.ground) this.dyn.remove(old.ground);
     this.dyn.add(this.lowpolyTerrain());
@@ -116,8 +133,51 @@ export class BattleScene extends RealisticScene {
   }
 
   render(alpha: number, dt: number, cam: { x: number; z: number; dist: number; yaw: number }) {
+    this.placeWalls();
     super.render(alpha, dt, cam);
     if (this.trash.length && --this.trashIn <= 0) { for (const f of this.trash) f(); this.trash.length = 0; }
+  }
+
+  private placeWalls() {
+    if (!this.walls) {
+      this.walls = [wallGeo(), gateGeo(), doorGeo(false), doorGeo(true), rubbleGeo()].map((g) => this.mk(g, WALL_PARTS));
+      this.houses = this.mk(cottageGeo(), 140);
+      this.dyn.add(...this.walls, this.houses);
+    }
+    if (this.housed !== this.sim) {
+      this.housed = this.sim;
+      const h = this.houses!, col = h.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute, dat = h.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute, m = new THREE.Matrix4(), sc = new THREE.Vector3();
+      h.count = Math.min(140, this.sim.obstacles.length);
+      for (let k = 0; k < h.count; k++) {
+        const o = this.sim.obstacles[k], q = (k * 0.618) % 1;
+        h.setMatrixAt(k, m.makeRotationY(o.yaw).scale(sc.set(0.92 + q * 0.2, 0.9 + ((k * 0.37) % 1) * 0.3, 1)).setPosition(o.x, this.heightAt(o.x, o.z), o.z));
+        col.setXYZ(k, 1, 1, 1); dat.setXYZW(k, q, 0, 0, 0);
+      }
+      h.instanceMatrix.needsUpdate = col.needsUpdate = dat.needsUpdate = true;
+    }
+    const ring = this.sim.ring, n = [0, 0, 0, 0, 0], m4 = new THREE.Matrix4();
+    const put = (m: number, x: number, z: number, yaw: number, drop: number) => {
+      const me = this.walls![m], k = n[m]++, col = this.teamCol[ring!.team], g = me.geometry;
+      me.setMatrixAt(k, m4.makeRotationY(yaw).setPosition(x, this.heightAt(x, z) - drop, z));
+      (g.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, col.r, col.g, col.b);
+      (g.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, (k * 0.37) % 1, 0, 0, 0);
+    };
+    if (ring) ring.parts.forEach((p) => {
+      const yaw = Math.atan2(p.x - ring.x, p.z - ring.z);
+      if (!p.alive) { put(4, p.x, p.z, yaw, 0); return; }
+      if (p.type === BT.Wall) { put(0, p.x, p.z, yaw, 0); return; }
+      put(1, p.x, p.z, yaw, 0);
+      // the doors swing open for the town's own men
+      const own = ring.open || this.sim.batList.some((b) => b.team === ring.team && b.wide > 0 && Math.hypot(b.ax - p.x, b.az - p.z) < 40);
+      put(own ? 3 : 2, p.x, p.z, yaw, 0);
+    });
+    this.walls.forEach((m, i) => {
+      m.count = n[i];
+      if (!n[i]) return;
+      m.instanceMatrix.needsUpdate = true;
+      (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).needsUpdate = true;
+      (m.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute).needsUpdate = true;
+    });
   }
 
   get gpu() { const i = this.renderer.info; return { geometries: i.memory.geometries, textures: i.memory.textures, programs: i.programs?.length ?? 0 }; }

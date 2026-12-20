@@ -54,7 +54,7 @@ Open http://localhost:5173. `npm run build` writes a static build to `dist/`.
 - In AI-vs-AI tests at 20k, matches end in about 20–36 minutes.
 
 **Rally point**
-- Press **R** at the cursor, or use the Rally point button and click the ground. Finished battalions then march there and line up instead of waiting at their base. **Shift+R** (or right-clicking the button) clears it.
+- Press **O** at the cursor, or use the Rally point button and click the ground. Finished battalions then march there and line up instead of waiting at their base. **Shift+O** (or right-clicking the button) clears it.
 
 **Veterancy**
 - Battalions rank up from kills: Blooded, Veterans and Elite at 0.5×, 1.5× and 3× a full battalion's size in kills.
@@ -109,10 +109,9 @@ Other mechanics:
 
 Controls added in this pass:
 
-- **Mixed selections:** right-dragging forms a battle line: melee on the drag, archers behind, cavalry on the flanks, catapults at the back. Hold Alt for a single plain line.
-- **F:** re-forms the selection where it stands.
-- **R:** sets a rally point that new battalions march to. Press R at the base to clear it.
-- **Ctrl+click a card:** selects every battalion of that type.
+- **Mixed selections:** right-dragging forms a battle line: melee on the drag, archers behind, cavalry on the flanks, catapults at the back. Hold Shift for a single plain line.
+- **J:** re-forms the selection into a battle line where it stands.
+- **O:** sets a rally point that new battalions march to. Shift+O clears it.
 ## Scale: 20k per side (Battalions)
 
 Battalions runs at a population cap of 20,000 per side.
@@ -242,6 +241,28 @@ Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
 `/campaign.html` is the current direction: a live (not turn-based) war across a realm. Zoom sets the pace of the map, from a day every 5 seconds down to battle pace (− and + change the speed), and the realm keeps going at battle pace while you command a battle. A day on the map is always worth 22 seconds of battle. It blends the Two Clocks and Time Lens prototypes below.
 
 ### Prototypes
+
+**On the map**
+- Scroll in on (or double-click) any battle, town or army to go down to it; scroll out or press M to come back. A marching army keeps marching while you watch it, and if somebody attacks the place you are looking at, you are there for the battle.
+- Towns grow. At 3,000 people a town starts on its walls, which take 8 days. Walled towns have to be besieged: foot and horse can only hack at gates, catapults can also knock down walls, and everybody then files through the breach.
+
+**Battle controls** (the same in the main game)
+
+| | |
+|---|---|
+| Click / drag a box | Select. Ctrl adds, double-click takes all of a kind in view, Ctrl+A everybody |
+| Unit cards | Click selects, Ctrl toggles, Shift takes a range, double-click goes there |
+| Right-click | March; on an enemy unit, gate or wall: attack it. Twice: run |
+| Right-drag | Draw the line; every man's place is shown. Shift: one plain line |
+| Alt + right-drag | Move the formation as it stands, facing the way you drag |
+| Ctrl + an order | Attack anybody on the way |
+| Backspace, R, G, F, L, K | Halt, run/walk, guard, fire at will, loose order, skirmish |
+| Ctrl+G, Ctrl+1-9, 1-9 | Lock group, make a group, recall it |
+| Space (hold) | Show where every unit is ordered to stand |
+| P, − and + | Pause (orders still work), battle speed |
+| Middle-drag, screen edges | Turn and tilt the view, pan |
+
+Running wears men out (the thin bar on the card), and winded men fight worse.
 
 Three earlier takes on a live campaign where zooming out shows armies marching across a realm. With the dev server running, open:
 

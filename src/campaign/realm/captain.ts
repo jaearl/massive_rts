@@ -56,12 +56,13 @@ export class Captain {
     if (gap > 70) {
       if (!defend) {
         // march on them as one line
-        if (t - this.lastForm > 11) { this.lastForm = t; formArmy(w, mine, fc.x, fc.z, fc.x - mc.x, fc.z - mc.z, width, true); }
+        if (t - this.lastForm > 11) { this.lastForm = t; formArmy(w, w.ring ? mine.filter((m) => m.engageBld < 0) : mine, fc.x, fc.z, fc.x - mc.x, fc.z - mc.z, width, true); }
       } else if (!this.formed || t - this.lastForm > 30) {
         this.formed = true; this.lastForm = t;
         let dx = fc.x - mc.x, dz = fc.z - mc.z;
         const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
-        if (town) formArmy(w, mine, town.x + dx * 62, town.z + dz * 62, dx, dz, Math.min(width, 190), false);
+        if (town && w.ring) b.manWalls(mine, { x: dx, z: dz }, (bs, x0, z0, x1, z1) => w.orderLine(bs, x0, z0, x1, z1));
+        else if (town) formArmy(w, mine, town.x + dx * 62, town.z + dz * 62, dx, dz, Math.min(width, 190), false);
         else formArmy(w, mine, mc.x + dx * 8, mc.z + dz * 8, dx, dz, width, false);
       }
       return;
@@ -73,6 +74,7 @@ export class Captain {
       if (defend && town && near.get(m.id)! > 75 && m.type !== UT.Cav) continue;
       let best: Battalion | null = null, bs = Infinity;
       for (const f of foes) {
+        if (defend && w.ring && !w.ring.open && m.inside && !f.inside) continue; // let them come: the walls are ours
         if (defend && town && Math.hypot(f.cx - town.x, f.cz - town.z) > 150) continue;
         let s = Math.hypot(f.cx - m.cx, f.cz - m.cz) * TASTE[m.type][f.type];
         if (m.type === UT.Cav && f.melee >= 0) s *= 0.75; // already pinned: hit it from behind

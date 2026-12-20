@@ -11,6 +11,8 @@ export interface Lens {
   fighting: boolean;
   /** The player's own map speed setting (1 = normal). */
   speed: number;
+  /** Speed the player chose for the battle he is in (1 = real time). */
+  pace: number;
 }
 export interface Rate {
   /** Campaign days per real second. */
@@ -36,6 +38,8 @@ export interface TimePolicy {
   scale?: [number, string][];
   /** Map speeds the player can choose from; none = no speed control. */
   speeds?: number[];
+  /** Speeds for the battle the player is in. */
+  paces?: number[];
   /** Text for the time display, plus where the needle stands (0 slow .. 1 fast). */
   describe(r: Rate, l: Lens): { big: string; small: string; needle: number };
 }
@@ -113,8 +117,9 @@ export const liveCampaign: TimePolicy = {
   brakes: true,
   scale: [[1, 'faster'], [0, 'slower']],
   speeds: [0.25, 0.5, 0.75, 1, 1.5, 2, 3],
+  paces: [0.5, 1, 2, 3],
   rate(l) {
-    if (l.inBattle) return live(LIVE_NEAR);
+    if (l.inBattle) return live(LIVE_NEAR * l.pace);
     const days = LIVE_FAR * Math.pow(LIVE_NEAR / LIVE_FAR, Math.pow(l.zoom, 1.5));
     return live((l.fighting ? Math.min(days, LIVE_FIGHT) : days) * l.speed);
   },
@@ -124,7 +129,7 @@ export const liveCampaign: TimePolicy = {
     return {
       big: `1 day = ${s < 9.5 ? s.toFixed(1) : s.toFixed(0)} s`,
       small: l.inBattle ? 'the realm marches on' : Math.abs(r.battle - 1) < 0.15 ? 'battle pace' : l.fighting ? `your battle runs at ×${r.battle.toFixed(1)}` : '',
-      needle: liveNeedle(r.days / (l.inBattle ? 1 : l.speed)),
+      needle: liveNeedle(r.days / (l.inBattle ? l.pace : l.speed)),
     };
   },
 };

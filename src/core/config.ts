@@ -65,7 +65,11 @@ export enum BT {
   Stable = 5,
   Workshop = 6,
   Tower = 7,
+  /** Town walls (see walls.ts): only on campaign battlefields, drawn by their own renderer. */
+  Wall = 8,
+  Gate = 9,
 }
+/** Kinds a base can build (walls are not among them). */
 export const BUILDING_TYPE_COUNT = 8;
 
 export interface BuildingStat {
@@ -87,7 +91,12 @@ export const BUILDING_STATS: BuildingStat[] = [
   { name: 'Stables', hp: 900, cost: 220, buildTime: 18, radius: 4.5, income: 0, produces: UT.Cav },
   { name: 'Siege Workshop', hp: 1000, cost: 260, buildTime: 22, radius: 4.5, income: 0, produces: UT.Siege },
   { name: 'Tower', hp: 1400, cost: 140, buildTime: 16, radius: 2.2, income: 0, produces: -1 },
+  { name: 'Wall', hp: 17000, cost: 0, buildTime: 1, radius: 5, income: 0, produces: -1 },
+  { name: 'Gate', hp: 16000, cost: 0, buildTime: 1, radius: 5, income: 0, produces: -1 },
 ];
+
+/** Running: how much faster, and for how many seconds fresh men keep it up. */
+export const RUN = { speed: 1.55, seconds: 45, rest: 70 };
 
 /** Which building trains each unit type. */
 export const PRODUCER: number[] = [BT.PikeHall, BT.Barracks, BT.Range, BT.Stable, BT.Workshop];

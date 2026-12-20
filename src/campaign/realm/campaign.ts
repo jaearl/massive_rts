@@ -2,14 +2,17 @@
 // update(days, battleSeconds) takes any small step, so each prototype decides how fast time runs.
 import { BT, UNIT_STATS } from '../../core/config';
 import { rng } from '../../core/terrain';
-import { BAT_SIZE, Battle, Force, GARRISON, Unit, rankFor } from './battle';
-import { BLUE, CAPITAL, FACTION_NAMES, NEUTRAL, P2, RED, Realm, TOWNS, TownDef } from './map';
+import { BAT_SIZE, Battle, Force, GARRISON, Unit, rankFor, townOn } from './battle';
+import { fieldTerrainSlowly } from './field';
+import { BLUE, CAPITAL, FACTION_NAMES, NEUTRAL, P2, RED, ROAD_LINES, Realm, TOWNS, TownDef } from './map';
 import { Strategist } from './strategy';
 
 /** Map units an army covers in a day on open ground (roads are ~1.6x). */
 export const MARCH = 22;
 export const MAX_BATS = 22;
 export const MAX_ARMIES = 6;
+/** People a town needs before it walls itself in, and the days that takes. */
+export const WALL_POP = 3000, WALL_DAYS = 8;
 export const TOWER_COST = 180, ARMY_COST = 200, MAX_TOWERS = 8;
 /** Gold for a full battalion of each type. */
 export const BAT_COST = UNIT_STATS.map((s, t) => Math.round((s.cost * BAT_SIZE[t]) / 100) * 10);
@@ -51,17 +54,30 @@ export class Town {
   /** taxes: more gold. levies: recruits come forward much faster. */
   focus: 'taxes' | 'levies' = 'taxes';
   battle = -1;
+  /** Townspeople. At WALL_POP they start on walls; `work` is how far those are (1 = standing). */
+  pop: number;
+  work: number;
+  private readonly born: number;
   private regrow = 0;
-  constructor(public id: number, public def: TownDef) { this.owner = def.owner; this.towers = def.towers; this.levies = this.maxLevies; }
+  constructor(public id: number, public def: TownDef) {
+    this.owner = def.owner; this.towers = def.towers; this.levies = this.maxLevies;
+    this.pop = this.born = def.kind === 'capital' ? 9200 : def.kind === 'fort' ? 1700 + def.income * 25 : 1000 + def.income * 100;
+    this.work = def.kind === 'town' ? 0 : 1;
+  }
+  get walls() { return this.work >= 1; }
+  /** Busy putting walls up (or mending them). */
+  get walling() { return !this.walls && (this.pop >= WALL_POP || this.def.kind !== 'town'); }
   get x() { return this.def.x; }
   get z() { return this.def.z; }
   get name() { return this.def.name; }
   get maxLevies() { return this.def.kind === 'capital' ? 6 : 3; }
-  get income() { return this.def.income * (this.focus === 'taxes' ? 1.4 : 0.7); }
-  get power() { return powerOf(this.garrison) * (1.12 + this.towers * 0.035) + this.towers * 300 + 500; }
+  get income() { return this.def.income * Math.min(1.6, 0.7 + 0.3 * (this.pop / this.born)) * (this.focus === 'taxes' ? 1.4 : 0.7); }
+  get power() { return powerOf(this.garrison) * (1.12 + this.towers * 0.035) * (this.walls ? 1.3 : 1) + this.towers * 300 + 500 + (this.walls ? 1500 : 0); }
   get men() { let n = 0; for (const u of this.garrison) n += u.count; return Math.round(n); }
   grow(d: number) {
     if (this.battle >= 0) return;
+    this.pop += this.pop * 0.012 * (1 - this.pop / (this.def.kind === 'capital' ? 16000 : 8000)) * (this.focus === 'taxes' ? 1 : 0.6) * d;
+    if (this.walling) this.work = Math.min(1, this.work + d / WALL_DAYS);
     this.levies = Math.min(this.maxLevies, this.levies + (d / (this.def.kind === 'capital' ? 7 : 12)) * (this.focus === 'levies' ? 2.5 : 1));
     for (const u of this.garrison) u.count = Math.min(BAT_SIZE[u.type], u.count + BAT_SIZE[u.type] * 0.05 * d);
     this.regrow += d;
@@ -89,6 +105,8 @@ export class BattleSite {
   constructor(public id: number, public battle: Battle, public x: number, public z: number, public town: Town | null, public factions: [number, number], public title: string) {}
   sideOf(f: number) { return this.factions.indexOf(f); }
   get player() { return this.factions.includes(BLUE); }
+  /** Not a battle: we came down to look at a town or an army. */
+  get visit() { return !!this.battle.spec.visit; }
 }
 
 export interface CampaignOptions { seed?: number; /** Let the computer play blue too (testing). */ autoBlue?: boolean; }
@@ -276,7 +294,13 @@ export class Campaign {
   private tick(d: number) {
     this.day += d;
     for (const f of [BLUE, RED]) this.gold[f] = Math.max(0, this.gold[f] + this.income(f) * d);
-    for (const t of this.towns) t.grow(d);
+    for (const t of this.towns) {
+      const was = t.walls, busy = t.walling;
+      t.grow(d);
+      if (t.owner !== BLUE) continue;
+      if (t.walling && !busy) this.say('info', `${t.name} has ${WALL_POP.toLocaleString('en')} people and starts building walls`, t.x, t.z);
+      if (t.walls && !was) this.say('info', `The walls of ${t.name} are finished`, t.x, t.z);
+    }
     for (const a of [...this.armies]) if (a.alive) this.moveArmy(a, d);
     this.meetings();
     for (const s of this.strategists) s?.update(d);
@@ -366,7 +390,7 @@ export class Campaign {
     if (!forces[ds].length) forces[ds].push({ id: GARRISON, name: `${town!.name}'s watch`, units: [newUnit(0, 0.25)], from: back });
     const title = town ? `Assault on ${town.name}` : `Battle ${this.near(x, z)}`;
     const id = this.nextBattle++;
-    const battle = new Battle({ id, seed: 100 + Math.floor(this.random() * 1e6), place: this.realm.place(x, z), title, defender: ds, towers: town?.towers ?? 0, assault: !!town, forces });
+    const battle = new Battle({ id, seed: 100 + Math.floor(this.random() * 1e6), place: this.realm.place(x, z), title, defender: ds, towers: town?.towers ?? 0, assault: !!town, walls: !!town?.walls, people: town?.pop, forces });
     const s = new BattleSite(id, battle, x, z, town, factions, title);
     if (s.player && !this.strategists[BLUE]) s.hold = 10;
     this.battles.push(s);
@@ -381,6 +405,30 @@ export class Campaign {
     const f = this.force(a, s.x, s.z);
     this.enter(a, s, side);
     s.battle.deploy(f, side, false);
+  }
+
+  /** The ground around a town or an army at peace, with everybody who is there. */
+  *visitSite(o: Town | Army): Generator<void, BattleSite> {
+    const town = o instanceof Town ? o : null, owner = o instanceof Town ? o.owner : o.faction;
+    const here = town ? this.armies.filter((a) => a.faction === owner && a.state !== 'battle' && Math.hypot(a.x - town.x, a.z - town.z) < 24) : [o as Army];
+    const road = town ? this.roadFrom(town) : { x: o instanceof Army ? o.fx : 1, z: o instanceof Army ? o.fz : 0 };
+    const forces: Force[] = here.map((a) => ({ ...this.force(a, o.x, o.z), from: road }));
+    if (town?.garrison.length) forces.unshift({ id: GARRISON, name: `${town.name}'s garrison`, units: town.garrison.map((u) => ({ ...u, count: Math.round(u.count) })), from: road });
+    const title = town ? town.name : `${(o as Army).name}'s army`;
+    const seed = 5000 + o.id * 17 + (town ? 0 : 900 + Math.round(o.x / 40) * 31 + Math.round(o.z / 40)), place = this.realm.place(o.x, o.z);
+    const terrain = yield* fieldTerrainSlowly({ seed, place, axis: road, town: town ? townOn(road) : null });
+    yield;
+    const battle = new Battle({ id: -1, seed, place, terrain, people: town?.pop, title, defender: 0, towers: town?.towers ?? 0, assault: !!town, walls: !!town?.walls, visit: road, march: !town && (o as Army).state !== 'idle', forces: [forces, []] });
+    const s = new BattleSite(-1, battle, o.x, o.z, town, [owner, -9], title);
+    s.armies[0] = here.map((a) => a.id);
+    return s;
+  }
+  /** Which way the main road leaves a town. */
+  roadFrom(t: Town): P2 {
+    for (const l of ROAD_LINES) for (const [a, b] of [[l[0], l[4]], [l[l.length - 1], l[l.length - 5]]]) {
+      if (Math.hypot(a.x - t.x, a.z - t.z) < 2) { const d = Math.hypot(b.x - a.x, b.z - a.z) || 1; return { x: (b.x - a.x) / d, z: (b.z - a.z) / d }; }
+    }
+    return { x: 1, z: 0 };
   }
 
   private near(x: number, z: number) {
@@ -412,6 +460,12 @@ export class Campaign {
       const n = (v: number) => v.toLocaleString('en');
       s.report = { title: s.title, won, text: `We lost ${n(lost[my])} of ${n(brought[my])} men; they lost ${n(lost[1 - my])} of ${n(brought[1 - my])}.` };
       this.say('result', `${s.title}: ${won ? 'victory' : 'defeat'}. ${s.report.text}`, s.x, s.z, { good: won, big: true });
+    }
+    if (t) {
+      t.pop *= wf === t.owner ? 0.97 : 0.88;
+      // breaches have to be mended
+      const holes = b.sim.ring?.breaches ?? 0;
+      if (holes) t.work = Math.max(0.2, 1 - holes * 0.25);
     }
     if (t && wf !== t.owner) {
       // taken: the attackers leave a small guard

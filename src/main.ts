@@ -37,15 +37,14 @@ installBench(game, ai, view, cam);
 const hud = new HUD(game, {
   title: 'Massive RTS · Battalions',
   help: [
-    '<b>Left-drag</b> box-select · <b>click</b> a battalion',
-    '<b>Right-click</b> move · <b>right-drag</b> draw a formation line',
-    'Mixed selections form a battle line (melee front, archers behind, cavalry on flanks) · hold <b>Alt</b> for one plain line',
-    'Hold <b>Ctrl</b> while ordering = attack-move · <b>F</b> re-form selection where it stands',
+    '<b>Click</b> or <b>left-drag</b> to select · <b>Ctrl</b> adds · <b>double-click</b> all of a kind · <b>Ctrl+A</b> all · <b>Ctrl+1-9</b> group, <b>1-9</b> recall',
+    '<b>Right-click</b> march · on an <b>enemy</b>: attack · <b>twice</b>: run · <b>right-drag</b> draw the line',
+    'Mixed selections form a battle line (melee front, archers behind, cavalry on flanks) · <b>Shift</b> for one plain line · <b>Alt+right-drag</b> moves a formation as it stands',
+    'Hold <b>Ctrl</b> while ordering = attack on the way · <b>J</b> battle line where they stand · hold <b>Space</b> to see where every unit will stand',
+    '<b>Backspace</b> halt · <b>R</b> run · <b>G</b> guard · <b>F</b> fire at will · <b>L</b> loose order · <b>K</b> skirmish · <b>Ctrl+G</b> lock group',
     '<b>T</b> found a base: move troops onto a dashed site ring, then press T (' + FOUND_COST + ' gold)',
-    '<b>R</b> rally point at the cursor (new battalions march there) · <b>Shift+R</b> clear it · <b>Ctrl+click</b> a card = all of that type',
+    '<b>O</b> rally point at the cursor (new battalions march there) · <b>Shift+O</b> clear it',
     'Builders put up and repair buildings; keep enemies away from them · <b>U</b> show/hide upgrades (click one you cannot afford yet to save up) · battalions rank up ★ from kills',
-    'Hold <b>Space</b> to see where every unit is ordered to stand · <b>Ctrl+A</b> select all · <b>Ctrl+1-9</b> group · <b>1-9</b> recall',
-    '<b>G/H/K</b> stance: aggressive / hold / skirmish',
     '<b>WASD</b> pan · <b>Q/E</b> rotate · wheel zoom · <b>V</b> voxel/low-poly · <b>B</b> shadows · <b>P</b> pause · <b>+/-</b> speed',
   ],
   onMinimap: (x, z) => cam.lookAt(x, z),
@@ -85,6 +84,7 @@ function toast(html: string) {
 }
 
 const controls = battleControls({ world, view, cam, bottom: hud.bottom });
+cam.edge = controls.edge;
 
 // announce finished upgrades and promotions
 const stars = (n: number) => '★'.repeat(n);
