@@ -415,7 +415,9 @@ export class App {
     if (s) { this.ui.hint(`${s.title}!`); this.enter(s); return; }
     if (!a) { w.battle.develop(w.town!); w.battle.encamp(c.camps(w.town!)); w.armies[0] = c.resting(w.town!).map((q) => q.id); return; }
     const v = w.battle.spec.visit!, gone = this.march && this.march.x * v.x + this.march.z * v.z > 205;
-    if ((a.state !== 'idle') !== !!w.battle.spec.march || gone) this.enter(a); // set off, arrived, or marched out of this country
+    // men on the run are a crowd; as the army rallies they fall back into ranks before our eyes
+    for (const b of w.battle.sim.batList) { const run = a.state === 'flee' && !a.orderly && a.rally < 0.35 + ((b.id * 0.37) % 1) * 0.6; if (run !== b.broken) { b.broken = run; if (run) b.ox = b.tx; } }
+    if ((a.state !== 'idle' && a.path.length > 0) !== !!w.battle.spec.march || gone) this.enter(a); // set off, arrived, or marched out of this country
   }
 
   /** Stop watching: the captain takes over and the visual soldiers are dropped. */
@@ -438,7 +440,15 @@ export class App {
   lookAtYard() { const y = this.watch?.battle.yard; if (y) { const f = this.cam, up = 14; this.aim = { x: y.x + Math.sin(y.yaw) * 9 - Math.sin(f.yaw) * up, z: y.z + Math.cos(y.yaw) * 9 - Math.cos(f.yaw) * up }; f.goal = 64; this.settle = 2.5; } }
   retreat() {
     const w = this.watch, my = w?.sideOf(BLUE) ?? -1;
-    if (w && my >= 0) w.battle.rout(my, 'We are falling back');
+    if (w && my >= 0) w.battle.rout(my, 'We are falling back', true);
+  }
+  /** Leave a lost battle with the army: up to the map, where its men come streaming off the field. */
+  follow() {
+    const w = this.watch, my = w?.sideOf(BLUE) ?? -1;
+    if (!w || my < 0) return;
+    const l = w.armies[my].map((id) => this.campaign.army(id)).filter((a): a is Army => !!a).sort((a, b) => b.men - a.men);
+    if (l.length) { this.selArmy = l[0]; this.selTown = null; }
+    this.leave(l[0]);
   }
 
   // ------------------------------------------------------------------ input
@@ -553,14 +563,14 @@ export class App {
     const a = this.selArmy, c = this.campaign;
     if (!a || a.faction !== BLUE) { this.ui.hint('Select one of your armies (blue) first, then right-click where it should go.'); return; }
     const why = c.blocker(a);
-    if (why) { this.ui.hint(`${a.name} is ${why}.`); return; }
+    if (why && a.state !== 'flee' && !c.beaten(a)) { this.ui.hint(`${a.name} is ${why}.`); return; }
     const p = this.map.pick(cx, cy);
     if (!p) return;
     let note: string | null;
     if (h.army && h.army.faction !== BLUE) note = c.order(a, h.army.x, h.army.z, 'army', h.army.id);
     else if (h.town) note = c.order(a, h.town.x, h.town.z, 'town', h.town.id);
     else note = c.order(a, p.x, p.z);
-    this.map.pingAt = { x: a.goal?.x ?? p.x, z: a.goal?.z ?? p.z, t: 1.1, good: true };
+    this.map.pingAt = { x: (a.next ?? a.goal)?.x ?? p.x, z: (a.next ?? a.goal)?.z ?? p.z, t: 1.1, good: true };
     if (note) this.ui.hint(note);
   }
 

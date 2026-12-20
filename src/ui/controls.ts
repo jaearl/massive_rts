@@ -1,6 +1,7 @@
 // Battlefield controls in the manner of the classic battle games: left button selects, right button orders (drag to draw the line,
 // double-click to run, click an enemy to attack). Also selection, battalion cards and labels, formation dragging, hotkeys and the order overlay.
 // Everything is local to this player (team 0). Used by the main game and by the campaign prototypes.
+import { mood } from '../core/morale';
 import { BT, BUILDING_STATS, FOUND_COST, RANK_NAMES, TEAM_COLORS, UNIT_ICONS, UNIT_NAMES, UNIT_SHORT, UNIT_STATS } from '../core/config';
 import { Battalion, Building, Sim, Stance, planLine } from '../core/sim';
 import { centroid, formArmy, formArmyAlong, isMixed, planArmyAlong } from '../core/tactics';
@@ -122,7 +123,7 @@ export function battleControls(o: ControlOptions): Controls {
   const cards = el('div', 'cards', bottom);
   dom.push(toolbar, cards);
   let cardKey = '';
-  const cardEls = new Map<number, { root: HTMLElement; count: HTMLElement; fill: HTMLElement; rank: HTMLElement; wind: HTMLElement; grp: HTMLElement; state: string }>();
+  const cardEls = new Map<number, { root: HTMLElement; count: HTMLElement; fill: HTMLElement; rank: HTMLElement; wind: HTMLElement; grp: HTMLElement; heart: HTMLElement; state: string }>();
   const stars = (n: number) => '★'.repeat(n);
   let lastClick = { id: -1, t: 0 }, anchor = -1;
   const groupOf = (b: Battalion) => { const n = groups.findIndex((g) => g.includes(b.id)); return `${n > 0 ? n : ''}${locks.some((l) => l.has(b.id)) ? '⛓' : ''}`; };
@@ -140,6 +141,7 @@ export function battleControls(o: ControlOptions): Controls {
         const bar = el('div', 'card-bar', root);
         const fill = el('div', 'card-fill', bar);
         const rank = el('div', 'card-rank', root), wind = el('div', 'card-wind', root), grp = el('div', 'card-grp', root);
+        const heart = el('div', 'card-heart', root);
         root.title = UNIT_SHORT[b.type];
         root.onmousedown = (e) => {
           e.stopPropagation();
@@ -154,14 +156,14 @@ export function battleControls(o: ControlOptions): Controls {
           } else select(mates(b));
           if (!e.shiftKey) anchor = b.id;
         };
-        cardEls.set(b.id, { root, count, fill, rank, wind, grp, state: '' });
+        cardEls.set(b.id, { root, count, fill, rank, wind, grp, heart, state: '' });
       }
     }
     for (const b of mine) {
       const c = cardEls.get(b.id);
       if (!c) continue;
       // only touch the DOM when something changed (hundreds of cards in big games)
-      const state = `${b.selected ? 1 : 0}${b.forming ? 1 : 0}${b.engageBat >= 0 || b.engageBld >= 0 ? 1 : 0}|${b.count}|${b.rank}|${Math.round(b.wind * 12)}|${groupOf(b)}`;
+      const state = `${b.selected ? 1 : 0}${b.forming ? 1 : 0}${b.engageBat >= 0 || b.engageBld >= 0 ? 1 : 0}|${b.count}|${b.rank}|${Math.round(b.wind * 12)}|${groupOf(b)}|${world.nerve ? `${Math.round(b.morale * 24)}${b.broken ? 'b' : ''}${b.leaving ? 'l' : ''}` : ''}`;
       if (c.state === state) continue;
       c.state = state;
       c.root.classList.toggle('selected', b.selected);
@@ -169,9 +171,13 @@ export function battleControls(o: ControlOptions): Controls {
       c.root.classList.toggle('fighting', b.engageBat >= 0 || b.engageBld >= 0);
       c.count.textContent = String(b.count);
       c.rank.textContent = stars(b.rank);
-      c.root.title = `${b.count} of ${world.batSize(b.type)} ${UNIT_NAMES[b.type].toLowerCase()} · ${RANK_NAMES[b.rank]} · ${b.kills} kills`;
+      c.root.title = `${b.count} of ${world.batSize(b.type)} ${UNIT_NAMES[b.type].toLowerCase()} · ${RANK_NAMES[b.rank]} · ${b.kills} kills${world.nerve ? ` · ${b.broken ? 'running' : mood(b.morale)}` : ''}`;
       c.wind.style.width = `${b.wind * 100}%`; c.wind.classList.toggle('low', b.wind < 0.3);
       c.grp.textContent = groupOf(b);
+      if (world.nerve) {
+        c.heart.style.width = `${b.morale * 100}%`; c.heart.classList.toggle('mid', b.morale < 0.55); c.heart.classList.toggle('low', b.morale < 0.3);
+        c.root.classList.toggle('broken', b.broken);
+      }
       c.fill.style.width = `${Math.min(100, (b.count / world.batSize(b.type)) * 100)}%`;
     }
     const sel = selected();
@@ -195,9 +201,9 @@ export function battleControls(o: ControlOptions): Controls {
       if (!p) { if (l.style.display !== 'none') l.style.display = 'none'; continue; }
       if (l.style.display) l.style.display = '';
       l.style.transform = `translate(${p.x | 0}px, ${p.y | 0}px) translateX(-50%)`;
-      const cls = 'blabel' + (b.selected ? ' selected' : '') + (b.forming ? ' forming' : '');
+      const cls = 'blabel' + (b.selected ? ' selected' : '') + (b.forming ? ' forming' : '') + (b.broken ? ' broken' : world.nerve && b.morale < 0.3 ? ' shaky' : '');
       if (l.className !== cls) l.className = cls;
-      const txt = `${UNIT_ICONS[b.type]} ${b.count}${b.rank ? ' <span class="rank">' + stars(b.rank) + '</span>' : ''}`;
+      const txt = `${b.broken ? '⚑' : UNIT_ICONS[b.type]} ${b.count}${b.rank ? ' <span class="rank">' + stars(b.rank) + '</span>' : ''}`;
       if (l.dataset.t !== txt) { l.dataset.t = txt; l.innerHTML = txt; }
     }
     for (const [id, l] of labels) if (!seen.has(id)) { l.remove(); labels.delete(id); }
@@ -241,7 +247,7 @@ export function battleControls(o: ControlOptions): Controls {
   }
   const tip = el('div', 'unittip hidden', document.body);
   dom.push(tip);
-  const doing = (b: Battalion) => b.melee >= 0 ? 'fighting hand to hand' : b.engageBat >= 0 && UNIT_STATS[b.type].ranged ? 'shooting' : b.engageBld >= 0 ? 'attacking a building' : b.target >= 0 ? 'going in to attack' : b.moving ? (b.run ? 'running' : 'marching') : b.stance === 'hold' ? 'on guard' : 'standing by';
+  const doing = (b: Battalion) => b.broken ? (b.lost ? 'running from the field' : 'broken and running') : b.leaving ? 'falling back' : b.melee >= 0 ? 'fighting hand to hand' : b.engageBat >= 0 && UNIT_STATS[b.type].ranged ? 'shooting' : b.engageBld >= 0 ? 'attacking a building' : b.target >= 0 ? 'going in to attack' : b.moving ? (b.run ? 'running' : 'marching') : b.stance === 'hold' ? 'on guard' : 'standing by';
   const breath = (b: Battalion) => (b.wind > 0.8 ? 'fresh' : b.wind > 0.5 ? 'warmed up' : b.wind >= 0.3 ? 'winded' : 'exhausted');
   let hoverAt = 0;
   function hover() {
@@ -252,7 +258,7 @@ export function battleControls(o: ControlOptions): Controls {
     const { bat, bld } = over, foe = (bat && bat.team !== 0) || bld, armed = selected().length > 0;
     const cur = foe && armed ? 'crosshair' : bat?.team === 0 ? 'pointer' : 'default';
     if (canvas.style.cursor !== cur) canvas.style.cursor = cur;
-    const t = bat ? `<b>${UNIT_NAMES[bat.type]}</b>${bat.rank ? ' ' + stars(bat.rank) : ''}<br>${bat.count} men · ${bat.kills} kills<br>${doing(bat)}${bat.team === 0 ? ' · ' + breath(bat) : ''}`
+    const t = bat ? `<b>${UNIT_NAMES[bat.type]}</b>${bat.rank ? ' ' + stars(bat.rank) : ''}<br>${bat.count} men · ${bat.kills} kills<br>${doing(bat)}${bat.team === 0 ? ' · ' + breath(bat) : ''}${world.nerve && !bat.broken ? `<br>morale: ${mood(bat.morale)}` : ''}`
       : bld ? `<b>${BUILDING_STATS[bld.type].name}</b><br>${Math.round((bld.hp / bld.maxHp) * 100)}% standing${bld.type === BT.Wall ? '<br>only engines can break it' : ''}` : '';
     tip.classList.toggle('hidden', !t);
     if (!t) return;

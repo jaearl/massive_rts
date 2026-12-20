@@ -35,8 +35,11 @@ export class Captain {
   private think() {
     const { b, side } = this, w = b.sim, t = w.time;
     const mine: Battalion[] = [], foes: Battalion[] = [];
-    for (const q of w.batList) if (q.count) (q.team === side ? mine : foes).push(q);
+    const runners: Battalion[] = [];
+    for (const q of w.batList) if (q.count) { if (q.team === side) { if (!q.deaf) mine.push(q); } else (q.broken ? runners : foes).push(q); }
     if (!mine.length) return;
+    // while anybody still stands, only horsemen go after those who run
+    if (!foes.length) foes.push(...runners);
     const town = b.town, defend = b.defender === side;
     const mc = centroid(mine);
     if (!foes.length) {
@@ -73,7 +76,7 @@ export class Captain {
       if (t - (this.ordered.get(m.id) ?? -99) < (m.type === UT.Cav ? 6 : 4)) continue;
       if (defend && town && near.get(m.id)! > 75 && m.type !== UT.Cav) continue;
       let best: Battalion | null = null, bs = Infinity;
-      for (const f of foes) {
+      for (const f of m.type === UT.Cav && foes[0] !== runners[0] ? [...foes, ...runners] : foes) {
         if (defend && w.ring && !w.ring.open && m.inside && !f.inside) continue; // let them come: the walls are ours
         if (defend && town && Math.hypot(f.cx - town.x, f.cz - town.z) > 150) continue;
         let s = Math.hypot(f.cx - m.cx, f.cz - m.cz) * TASTE[m.type][f.type];

@@ -20,7 +20,7 @@ export interface DeathEvent {
 
 const MAXP = 6000;
 
-interface Vis { ax: number; az: number; ang: number; crowded: boolean; settled: boolean; n: number; width: number; sp: number; /** Seconds in melee so far. */ contact: number; }
+interface Vis { ax: number; az: number; ang: number; crowded: boolean; settled: boolean; n: number; width: number; sp: number; /** Seconds in melee so far. */ contact: number; /** 0 in ranks, 1 a running crowd. */ rabble: number; }
 
 const PI2 = Math.PI * 2;
 function wrap(a: number) { return a > Math.PI ? a - PI2 : a < -Math.PI ? a + PI2 : a; }
@@ -113,7 +113,7 @@ export class Soldiers {
   /** Show a battalion's soldiers at their slots, already in step, so nobody sees them appear. */
   private place(b: Battalion) {
     const ang = Math.atan2(b.dx, b.dz);
-    this.vis.set(b.id, { ax: b.ax, az: b.az, ang, crowded: false, settled: false, n: 0, width: 0, sp: 0, contact: 0 });
+    this.vis.set(b.id, { ax: b.ax, az: b.az, ang, crowded: false, settled: false, n: 0, width: 0, sp: 0, contact: 0, rabble: 0 });
     this.shape.set(b.id, { dx: b.dx, dz: b.dz, width: b.width });
     const n = b.count, w = Math.max(1, Math.min(b.width, n)), rows = Math.ceil(n / w), sp = b.spacing;
     const d = Math.hypot(b.tx - b.ax, b.tz - b.az), mods = this.sim.teams[b.team].mods;
@@ -348,7 +348,7 @@ export class Soldiers {
       if (!list || !list.length) continue;
       const want = Math.atan2(b.dx, b.dz);
       let v = this.vis.get(b.id);
-      if (!v) { v = { ax: b.ax, az: b.az, ang: want, crowded: false, settled: false, n: 0, width: 0, sp: 0, contact: 0 }; this.vis.set(b.id, v); }
+      if (!v) { v = { ax: b.ax, az: b.az, ang: want, crowded: false, settled: false, n: 0, width: 0, sp: 0, contact: 0, rabble: 0 }; this.vis.set(b.id, v); }
       const oax = v.ax, oaz = v.az, oang = v.ang;
       if (Math.abs(b.ax - v.ax) + Math.abs(b.az - v.az) > 40) { v.ax = b.ax; v.az = b.az; }
       v.ax += (b.ax - v.ax) * kPos;
@@ -358,7 +358,9 @@ export class Soldiers {
       v.ang = wrap(v.ang + da * kAng);
       // a settled formation whose frame didn't move can skip the per-soldier update entirely
       const still = Math.abs(v.ax - oax) + Math.abs(v.az - oaz) < 0.002 && Math.abs(v.ang - oang) < 0.0005 && v.n === list.length && v.width === b.width && v.sp === b.spacing && b.melee < 0;
-      if (!still) v.settled = false;
+      v.rabble += ((b.broken ? 1 : 0) - v.rabble) * (1 - Math.exp(-dt * (b.broken ? 1.6 : 0.9)));
+      if (v.rabble < 0.01) v.rabble = 0;
+      if (!still || v.rabble) v.settled = false;
       v.n = list.length; v.width = b.width; v.sp = b.spacing;
       v.contact = b.melee >= 0 ? v.contact + dt : 0;
       v.crowded = false;
@@ -403,7 +405,7 @@ export class Soldiers {
       if (e) { const dx = e.cx - b.cx, dz = e.cz - b.cz, d = Math.sqrt(dx * dx + dz * dz) || 1; ux = dx / d; uz = dz / d; }
       const target = !e && b.engageBat >= 0; // shooting: the sim already turns the formation to face the target
       const mods = sim.teams[b.team].mods;
-      const spd = st.speed * mods.speed * mods.speedT[b.type] * b.pace * (b.run ? RUN.speed : 1);
+      const spd = st.speed * mods.speed * mods.speedT[b.type] * b.pace * (b.run || b.broken ? RUN.speed : 1);
       // near town walls every man has to find the opening for himself
       const ring = sim.ring && Math.abs(Math.hypot(b.cx - sim.ring.x, b.cz - sim.ring.z) - sim.ring.r) < b.radius + 22 ? sim.ring : null;
       const crowded = v.crowded ? 1 : 0;
@@ -418,6 +420,11 @@ export class Soldiers {
         let gx = v.ax + rx * lat - fdx * row * sp;
         let gz = v.az + rz * lat - fdz * row * sp;
         let fx = fdx, fz = fdz;
+        if (v.rabble) {
+          // a crowd, not a formation: every man keeps a place of his own in it
+          const h = Math.sin(i * 12.9898) * 43758.5453, h2 = Math.sin(i * 78.233) * 12543.853, p = (h - Math.floor(h) - 0.5) * 9 * v.rabble, q = (h2 - Math.floor(h2) - 0.6) * 14 * v.rabble;
+          gx += rx * p + fdx * q; gz += rz * p + fdz * q;
+        }
         if (e && row < 2) {
           // front ranks lean into the enemy, swaying slowly
           const press = 0.6 + 0.15 * Math.sin(this.time * 1.1 + i * 2.3);

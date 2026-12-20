@@ -38,17 +38,33 @@ export class Army {
   repath = 0;
   /** Reinforcements on their way to this army (-1: an army of its own). */
   joins = -1;
+  /** A beaten army gathering itself: 0 when it left the field, 1 when its men stand in ranks and take orders again. */
+  rally = 1;
+  /** Days that takes. */
+  rallyDays = 1;
+  /** They left because they were told to. */
+  orderly = false;
+  /** Orders given on the run, carried out once the men have rallied. */
+  next: Goal | null = null;
   constructor(public id: number, public faction: number, public name: string, public x: number, public z: number) {}
+  /** Heart in the men, 0 to 1. */
+  get morale() { let n = 0, m = 0; for (const u of this.units) { n += u.count; m += u.count * (u.morale ?? 1); } return n ? m / n : 1; }
+  /** Days until it can be commanded again. */
+  get gather() { return this.state === 'flee' ? (1 - this.rally) * this.rallyDays : 0; }
+  cheer(by: number) { for (const u of this.units) u.morale = Math.max(0.1, Math.min(1, (u.morale ?? 1) + by)); }
   get men() { let n = 0; for (const u of this.units) n += u.count; return Math.round(n); }
-  get power() { return powerOf(this.units); }
+  get power() { return powerOf(this.units) * (0.65 + 0.35 * this.morale); }
   get full() { let n = 0; for (const u of this.units) n += BAT_SIZE[u.type]; return n; }
 }
 export interface CampaignEvent {
-  kind: 'battle' | 'result' | 'capture' | 'threat' | 'info' | 'reinforce' | 'victory' | 'muster';
+  kind: 'rally' | 'battle' | 'result' | 'capture' | 'threat' | 'info' | 'reinforce' | 'victory' | 'muster';
   text: string; x: number; z: number;
   /** Worth slowing down for. */
   big: boolean;
   battle: number; day: number; good: boolean;
+  /** Only worth telling somebody who is there. */
+  small?: boolean;
+  army?: number;
 }
 
 export interface Report { title: string; won: boolean; text: string; }
@@ -145,6 +161,8 @@ export class Campaign {
     return a;
   }
 
+  /** Still on the battlefield, but only to get away from it. */
+  beaten(a: Army) { const s = a.state === 'battle' ? this.site(a.battle) : null; return !!s && s.battle.sides[s.sideOf(a.faction)].routing; }
   /** Why this army cannot take orders (null = it can). */
   blocker(a: Army): string | null {
     return !a.alive ? 'gone' : a.state === 'battle' ? 'in battle' : a.state === 'flee' ? 'fleeing' : null;
@@ -152,6 +170,10 @@ export class Campaign {
 
   /** March to a point, a town (assault it if it is not ours) or after an enemy army. Returns a remark for the player. */
   order(a: Army, x: number, z: number, kind: Goal['kind'] = 'point', id = -1): string | null {
+    if (a.state === 'flee' || this.beaten(a)) {
+      a.next = { kind, id, x, z };
+      return `${a.name} will see to it as soon as the men have rallied${a.state === 'flee' ? `, in ${a.gather.toFixed(1)} days` : ''}.`;
+    }
     if (this.blocker(a)) return null;
     const note = this.route(a, { kind, id, x, z });
     if (note === false) return 'There is no way there';
@@ -308,7 +330,7 @@ export class Campaign {
       if (s.hold > 0) { s.hold -= real; continue; }
       if (seconds > 0) s.battle.advance(seconds);
       const my = s.sideOf(BLUE);
-      if (my >= 0) for (const n of s.battle.news) this.say(n.arrival ? 'reinforce' : 'info', n.text, s.x, s.z, { battle: s.id, good: (n.side === my) === n.arrival });
+      if (my >= 0) for (const n of s.battle.news) this.say(n.arrival ? 'reinforce' : 'info', n.small ? `${n.side === my ? 'Our' : 'Their'} ${n.text}` : n.text, s.x, s.z, { battle: s.id, small: n.small, good: (n.side === my) === n.arrival });
       s.battle.news.length = 0;
       if (s.battle.over) this.conclude(s);
     }
@@ -333,7 +355,26 @@ export class Campaign {
     for (const s of this.strategists) s?.update(d);
   }
 
+  /** Beaten men find their banners again, little by little; then the army is the player's once more. */
+  private gather(a: Army, d: number) {
+    const t = this.townAt(a.x, a.z);
+    a.rally = Math.min(1, a.rally + (d / a.rallyDays) * (t && t.owner === a.faction ? 2.5 : 1));
+    const low = 0.4 * a.rally;
+    for (const u of a.units) if ((u.morale ?? 1) < low) u.morale = low;
+    if (a.rally < 1) return;
+    a.safeUntil = Math.max(a.safeUntil, this.day + 1.5);
+    a.state = a.leg < a.path.length ? 'march' : 'idle'; // they keep going until somebody says otherwise
+    if (a.state === 'idle') { a.path = []; a.goal = null; }
+    const n = a.next; a.next = null;
+    if (a.faction === BLUE) this.say('rally', `${a.name} has rallied ${a.men.toLocaleString('en')} men${n ? ' and carries out your orders' : ' and awaits your orders'}`, a.x, a.z, { army: a.id });
+    if (!n) return;
+    const e = n.kind === 'army' ? this.army(n.id) : null;
+    if (n.kind !== 'army') this.order(a, n.x, n.z, n.kind, n.id); else if (e) this.order(a, e.x, e.z, 'army', e.id);
+  }
+
   private moveArmy(a: Army, d: number) {
+    if (a.state === 'flee') this.gather(a, d);
+    else if (a.state !== 'battle' && a.morale < 1) { const t = this.townAt(a.x, a.z); a.cheer(d * (a.state === 'march' ? 0.03 : t && t.owner === a.faction ? 0.16 : 0.07)); }
     if (a.state === 'idle') {
       // rest in an own town: ranks fill up again
       const t = this.townAt(a.x, a.z);
@@ -347,7 +388,7 @@ export class Campaign {
       a.repath += d;
       if (a.repath > 0.6 && Math.hypot(e.x - a.goal.x, e.z - a.goal.z) > 6 && this.route(a, { kind: 'army', id: e.id, x: e.x, z: e.z }) === false) { this.halt(a); return; }
     }
-    let go = MARCH * d * (a.state === 'flee' ? 1.35 : 1);
+    let go = MARCH * d * (a.state === 'flee' ? 1.4 - 0.4 * a.rally : 1);
     while (go > 0 && a.leg < a.path.length) {
       const p = a.path[a.leg], dx = p.x - a.x, dz = p.z - a.z, L = Math.hypot(dx, dz);
       if (L < 1e-3) { a.leg++; continue; }
@@ -357,7 +398,7 @@ export class Campaign {
       go -= s * c;
       if (s >= L - 1e-6) a.leg++;
     }
-    if (a.leg >= a.path.length) {
+    if (a.leg >= a.path.length && a.state !== 'flee') {
       a.state = 'idle'; a.path = [];
       if (a.goal?.kind !== 'town' || this.towns[a.goal.id].owner === a.faction) a.goal = null;
     }
@@ -401,7 +442,7 @@ export class Campaign {
     return { id: a.id, name: a.name, units: a.units.map((u) => ({ ...u, count: Math.round(u.count) })), from: { x: dx / l, z: dz / l } };
   }
 
-  private enter(a: Army, s: BattleSite, side: number) { a.state = 'battle'; a.battle = s.id; a.path = []; a.goal = null; s.armies[side].push(a.id); }
+  private enter(a: Army, s: BattleSite, side: number) { a.state = 'battle'; a.next = null; a.battle = s.id; a.path = []; a.goal = null; s.armies[side].push(a.id); }
 
   private startBattle(att: Army, town: Town | null, def: Army | null) {
     const x = town ? town.x : (att.x + def!.x) / 2, z = town ? town.z : (att.z + def!.z) / 2;
@@ -445,7 +486,7 @@ export class Campaign {
     const seed = 5000 + o.id * 17 + (town ? 0 : 900 + Math.round(o.x / 40) * 31 + Math.round(o.z / 40)), place = this.realm.place(o.x, o.z);
     const terrain = yield* fieldTerrainSlowly({ seed, place, axis: road, town: town ? townOn(road) : null });
     yield;
-    const battle = new Battle({ id: -1, seed, place, terrain, built: town ?? undefined, plan: town?.id, title, defender: 0, assault: !!town, visit: road, march: !town && (o as Army).state !== 'idle', forces: [forces, []] });
+    const battle = new Battle({ id: -1, seed, place, terrain, built: town ?? undefined, plan: town?.id, title, defender: 0, assault: !!town, visit: road, march: !town && (o as Army).state !== 'idle' && (o as Army).path.length > 0, forces: [forces, []] });
     const s = new BattleSite(-1, battle, o.x, o.z, town, [owner, -9], title);
     s.armies[0] = here.map((a) => a.id);
     if (town) battle.encamp(this.camps(town), true);
@@ -481,11 +522,11 @@ export class Campaign {
       if (!a) continue;
       a.units = b.survivors(side, id).filter((u) => u.count >= BAT_SIZE[u.type] * 0.08);
       for (const u of a.units) u.rank = Math.max(u.rank, rankFor(u.type, u.kills));
-      a.battle = -1; a.state = 'idle';
+      a.battle = -1; a.state = 'idle'; if (side === win) a.next = null;
       if (a.men < 120) {
         this.say('info', `${a.name}'s army is no more`, s.x, s.z, { good: a.faction !== BLUE });
         this.disband(a);
-      } else if (side !== win) flee.push(a);
+      } else if (side !== win) { a.orderly = b.sides[side].orderly; flee.push(a); } else a.cheer(0.25);
     }
     const won = wf === BLUE, my = s.sideOf(BLUE);
     if (my >= 0) {
@@ -516,10 +557,14 @@ export class Campaign {
   /** A beaten army makes for its nearest town and cannot be caught for a while. */
   private retreat(a: Army, s: BattleSite) {
     const home = this.townsOf(a.faction).filter((t) => t !== s.town && t.battle < 0).sort((p, q) => Math.hypot(p.x - a.x, p.z - a.z) - Math.hypot(q.x - a.x, q.z - a.z));
-    a.safeUntil = this.day + 4;
-    a.state = 'flee';
+    // they come off the field where they ran to: that is where the map picks them up
+    const from = s.battle.sides[s.sideOf(a.faction)].forces.find((f) => f.id === a.id)?.from;
+    if (from && this.realm.costAt(s.x + from.x * 11, s.z + from.z * 11) < 4) { a.x = s.x + from.x * 11; a.z = s.z + from.z * 11; a.fx = from.x; a.fz = from.z; }
+    a.state = 'flee'; a.rally = 0;
+    a.rallyDays = a.orderly ? 0.4 : 1 + 1.4 * (1 - a.morale);
+    a.safeUntil = this.day + a.rallyDays + 1.5;
     for (const t of home.slice(0, 3)) if (this.route(a, { kind: 'town', id: t.id, x: t.x, z: t.z }) !== false) return;
-    a.state = 'idle'; a.goal = null; a.path = [];
+    a.goal = null; a.path = [];
   }
 
   /** Tell the player when an enemy closes in on something of theirs (once per threat). */

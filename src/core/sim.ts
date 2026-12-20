@@ -1,6 +1,7 @@
 // Authoritative simulation. Works only with battalions (a soldier COUNT, an anchor, a facing and orders),
 // never with individual soldiers. This is the part a multiplayer server runs. Clients draw the soldiers
 // themselves (see soldiers.ts) from the battalion state plus the events emitted here.
+import { chargeShock, lossShare, shake, stepMorale } from './morale';
 import {
   BT, BUILDER, BUILDING_KILL_REWARD, BUILDING_STATS, FOUND_COST, HALF, KILL_REWARD, PRODUCER, RANK_BONUS, RANK_KILLS, RUN,
   START_GOLD, TICK, UNIT_STATS, UNIT_TYPE_COUNT, UPGRADES, UT, VILLAGE_INCOME,
@@ -49,7 +50,8 @@ export type SimEvent =
   /** n soldiers of battalion 'from' joined battalion 'to' (they walk over, nobody dies). */
   | { k: 'merge'; from: number; to: number; n: number }
   | { k: 'upgrade'; team: number; type: number; idx: number }
-  | { k: 'rank'; bat: number; rank: number };
+  | { k: 'rank'; bat: number; rank: number }
+  | { k: 'break'; bat: number };
 
 interface LayoutSlot { x: number; z: number; kind: 'front' | 'back' | 'tower'; used: number; d: number; base: number; }
 
@@ -186,6 +188,19 @@ export class Battalion {
   inside = false;
   /** Speed multiplier for controllers (a marching column moves faster than a battle line). */
   pace = 1;
+  /** Heart left in the men, 1 to 0 (see morale.ts). `start` is how many they were when the battle began. */
+  morale = 1;
+  start = 0;
+  /** Running for their lives; `lost`: until they are off the field. `breaks`: how often it has come to this. */
+  broken = false;
+  lost = false;
+  breaks = 0;
+  /** Ordered off the field: marching away in good order. */
+  leaving = false;
+  /** When they were last hurt. */
+  hitAt = -99;
+  /** Takes no orders. */
+  get deaf() { return this.broken || this.leaving; }
   /** Client-only UI state (never sent over the network). */
   selected = false;
   /** Free-form tag for controllers (front id, banner id, AI role...). */
@@ -299,6 +314,11 @@ export class Sim {
   obstacles: Obstacle[] = [];
   /** Worn-down battalions may join up. */
   merging = true;
+  /** Battalions can lose heart and run. How badly each side takes it, where its men run to, and who broke or rallied lately. */
+  nerve = false;
+  grit = [1, 1];
+  refuge: ((b: Battalion) => { x: number; z: number }) | null = null;
+  turns: { b: Battalion; broke: boolean }[] = [];
   builders: Builder[] = [];
   private nextBuilderId = 0;
   /** Buildings waiting for a builder to start them. */
@@ -568,10 +588,11 @@ export class Sim {
     if (!b.alive || b.count <= 0) return;
     const team = this.teams[b.team];
     const hp = UNIT_STATS[b.type].hp * team.mods.hp[b.type] * team.armsMul * (1 + b.rank * RANK_BONUS);
-    b.wounds += dmg;
+    b.wounds += dmg; b.hitAt = this.time;
     let killed = 0;
     while (b.wounds >= hp && b.count > 0) { b.wounds -= hp; b.count--; killed++; }
     if (!killed) return;
+    shake(this, b, lossShare(b, killed) * (b.broken ? 0 : 1));
     team.typeCount[b.type] -= killed;
     team.losses += killed;
     if (fromTeam >= 0 && fromTeam !== b.team) {
@@ -603,7 +624,7 @@ export class Sim {
   // =====================================================================
 
   orderMove(b: Battalion, x: number, z: number, dx: number, dz: number, width?: number, attack = false) {
-    if (!b.alive) return;
+    if (!b.alive || b.deaf) return;
     const len = Math.hypot(dx, dz) || 1;
     x = Math.max(-HALF + 3, Math.min(HALF - 3, x));
     z = Math.max(-HALF + 3, Math.min(HALF - 3, z));
@@ -622,19 +643,19 @@ export class Sim {
 
   /** Go after one enemy battalion until it is gone. */
   orderAttack(b: Battalion, e: Battalion) {
-    if (!b.alive || !e.alive || e.team === b.team) return;
+    if (!b.alive || b.deaf || !e.alive || e.team === b.team) return;
     this.orderMove(b, e.cx, e.cz, e.cx - b.cx, e.cz - b.cz, undefined, true);
     b.target = e.id;
   }
   /** Bring one building (or a gate, or a stretch of wall) down. */
   orderAttackBuilding(b: Battalion, bl: Building) {
-    if (!b.alive || !bl.alive || bl.team === b.team) return;
+    if (!b.alive || b.deaf || !bl.alive || bl.team === b.team) return;
     this.orderMove(b, bl.x, bl.z, bl.x - b.cx, bl.z - b.cz, undefined, true);
     b.targetBld = bl.id;
   }
   /** Stop and stand here. */
   orderHalt(b: Battalion) {
-    if (!b.alive || b.forming) return;
+    if (!b.alive || b.forming || b.deaf) return;
     this.orderMove(b, b.ax, b.az, b.dx, b.dz);
     b.mode = 'idle'; b.run = false;
   }
@@ -717,6 +738,7 @@ export class Sim {
 
   /** Move a group of battalions, keeping their relative arrangement. */
   orderGroupMove(group: Battalion[], x: number, z: number, attack = false, face?: { x: number; z: number }) {
+    group = group.filter((b) => !b.deaf);
     if (!group.length) return;
     let gx = 0, gz = 0, fx = 0, fz = 0;
     for (const b of group) { gx += b.ax; gz += b.az; fx += b.dx; fz += b.dz; }
@@ -738,7 +760,7 @@ export class Sim {
 
   /** Spread battalions along a line from (x0,z0) to (x1,z1), facing perpendicular to it. */
   orderLine(group: Battalion[], x0: number, z0: number, x1: number, z1: number, attack = false) {
-    for (const p of planLine(group, x0, z0, x1, z1)) this.orderMove(p.b, p.x, p.z, p.fx, p.fz, p.width, attack);
+    for (const p of planLine(group.filter((b) => !b.deaf), x0, z0, x1, z1)) this.orderMove(p.b, p.x, p.z, p.fx, p.fz, p.width, attack);
   }
 
   // =====================================================================
@@ -841,6 +863,7 @@ export class Sim {
     this.villageTimer += dt;
     if (this.villageTimer >= 0.5) { this.villageTimer -= 0.5; this.updateVillages(0.5); }
     for (const b of this.batList) this.geometry(b);
+    if (this.nerve && this.tick % 10 === 0) stepMorale(this, dt * 10);
     for (const b of this.batList) this.think(b);
     // melee is resolved simultaneously: everyone strikes, then casualties are applied
     this.meleeHits.length = 0;
@@ -868,7 +891,7 @@ export class Sim {
    */
   private mergeRemnants() {
     if (!this.merging) return;
-    const idle = this.batList.filter((b) => b.count > 0 && !b.forming && !b.moving && b.melee < 0
+    const idle = this.batList.filter((b) => b.count > 0 && !b.deaf && !b.forming && !b.moving && b.melee < 0
       && b.engageBat < 0 && b.engageBld < 0 && !b.selected && b.count < this.batSize(b.type) * 0.5);
     for (let i = 0; i < idle.length; i++) {
       const a = idle[i];
@@ -882,6 +905,7 @@ export class Sim {
         if (n < small.count) continue; // only merge whole battalions
         big.kills += small.kills;
         big.rank = Math.max(big.rank, small.rank);
+        big.morale = (big.morale * big.count + small.morale * n) / (big.count + n); big.start += small.start;
         big.count += n;
         small.count = 0;
         this.events.push({ k: 'merge', from: small.id, to: big.id, n });
@@ -947,6 +971,7 @@ export class Sim {
   /** Decide what each battalion is fighting and where its anchor should go. */
   private think(b: Battalion) {
     if (b.count === 0) { b.melee = b.engageBat = b.engageBld = -1; return; }
+    if (b.broken) { b.melee = b.engageBat = b.engageBld = -1; b.tx = b.ox; b.tz = b.oz; this.turnToward(b, b.tx - b.ax, b.tz - b.az, 0.3); return; }
     const st = UNIT_STATS[b.type];
     const mods = this.teams[b.team].mods;
     const range = st.range * mods.range[b.type];
@@ -1100,6 +1125,7 @@ export class Sim {
       // a running cavalry charge lands one heavy blow on contact
       if (b.type === UT.Cav && b.charge > 10) {
         dmg += fighters * st.dmg * 2.4 * st.bonus[e.type] * dmgMul * mods.charge[b.type] * this.teams[e.team].mods.chargeTaken[e.type];
+        shake(this, e, chargeShock(e.type, side));
       }
       b.charge = 0;
       this.meleeHits.push({ bat: e.id, dmg, team: b.team, from: b.id });
@@ -1194,7 +1220,7 @@ export class Sim {
     if (!b.moving) return;
     const mods = this.teams[b.team].mods;
     let spd = UNIT_STATS[b.type].speed * mods.speed * mods.speedT[b.type] * 0.92 * this.goAt(b.ax, b.az) * this.climb(b.ax, b.az) * b.pace;
-    if (running) spd *= RUN.speed;
+    if (running || b.broken) spd *= RUN.speed;
     if (b.melee >= 0) spd *= 0.25; // shoving
     const s = Math.min(d, spd * dt);
     b.ax += (dx / d) * s;

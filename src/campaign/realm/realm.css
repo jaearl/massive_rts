@@ -57,7 +57,9 @@
 .tl.blue b { color: #163a7c; } .tl.redf b { color: #851f16; } .tl.sel b { text-decoration: underline; }
 .al { display: flex; width: 0; justify-content: center; }
 .al b, .al span { background: #24468c; color: #fff; padding: 1px 6px; font-size: 12px; transform: translateY(-100%); border: 1px solid rgba(255, 240, 205, 0.65); } .al b { border-radius: 4px 0 0 4px; border-right: 0; font-weight: 600; } .al span { border-radius: 0 4px 4px 0; background: #16305f; font-variant-numeric: tabular-nums; }
-.al.redf b { background: #9b2d24; } .al.redf span { background: #6c1b15; } .al.sel b, .al.sel span { border-color: #fff2a8; box-shadow: 0 0 0 1px #fff2a8; } .al.flee { opacity: 0.6; } .al.over b, .al.over span { border-color: #fff; } .tl.over b { text-decoration: underline; }
+.al.redf b { background: #9b2d24; } .al.redf span { background: #6c1b15; } .al.sel b, .al.sel span { border-color: #fff2a8; box-shadow: 0 0 0 1px #fff2a8; } .al i { display: none; } .al.flee i { display: block; position: absolute; left: -32px; top: 2px; height: 3px; background: #ffd76a; border-radius: 2px; box-shadow: 0 0 0 1px rgba(40, 25, 10, 0.6); }
+.heart { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 11px; color: var(--muted); } .heart i { flex: 1; height: 5px; border-radius: 3px; background: rgba(0, 0, 0, 0.45); overflow: hidden; } .heart u { display: block; height: 100%; background: #7fb069; transition: width 0.3s; } .heart u.mid { background: #e0b04a; } .heart u.low { background: #d8553f; } .heart u.run { background: #ffd76a; } .heart em { font-style: normal; min-width: 74px; text-align: right; }
+ .al.over b, .al.over span { border-color: #fff; } .tl.over b { text-decoration: underline; }
 .sw { font-size: 22px; width: 38px; height: 38px; margin: -19px 0 0 -19px; line-height: 35px; text-align: center; border-radius: 50%; background: rgba(60, 42, 24, 0.9); color: #e6d9b0; border: 2px solid #a08a55; cursor: pointer; }
 .sw.mine { background: #8c2a1c; color: #fff; border-color: #ffd76a; box-shadow: 0 0 0 0 rgba(255, 215, 106, 0.8); animation: pulse 1.3s infinite; }
 @keyframes pulse { to { box-shadow: 0 0 0 16px rgba(255, 215, 106, 0); } }

@@ -5,6 +5,7 @@ import { Battalion, Builder, Building, Obstacle, Sim, planLine } from '../../cor
 import { WALL_PARTS, WallRing } from '../../core/walls';
 import type { Soldiers } from '../../core/soldiers';
 import { LineSink, centroid, formArmy } from '../../core/tactics';
+import { breakUp } from '../../core/morale';
 import { Captain } from './captain';
 import { rng, type Terrain } from '../../core/terrain';
 import type { Piles } from '../../core/piles';
@@ -17,6 +18,8 @@ export interface Unit {
   type: number; count: number; kills: number; rank: number;
   /** The town that raised it and keeps it supplied (none: undefined). */
   home?: number;
+  /** Heart in the men, 0 to 1 (undefined: 1). */
+  morale?: number;
 }
 
 export interface Force {
@@ -70,6 +73,8 @@ class Side {
   /** Strength and men that ever took part. */
   brought = 0; men = 0;
   routing = false; routT = 0;
+  /** Going because they were told to, not because they broke. */
+  orderly = false;
   /** Battalions that left the field, by force. */
   escaped = new Map<number, Unit[]>();
   forces: Force[] = [];
@@ -112,7 +117,7 @@ export class Battle {
   /** How far out the streets are lived in, in blocks. */
   private reach = 3;
   /** Things to tell the player ("The garrison breaks!"). */
-  news: { text: string; side: number; arrival: boolean }[] = [];
+  news: { text: string; side: number; arrival: boolean; /** One battalion: no more than a hint on the spot. */ small?: boolean }[] = [];
 
   constructor(readonly spec: BattleSpec) {
     this.defender = spec.defender;
@@ -125,6 +130,8 @@ export class Battle {
     const w = this.sim = new Sim({ popCap: POP, seed: spec.seed, terrain, bases });
     w.econ = false;
     w.merging = !spec.visit;
+    w.nerve = !spec.visit;
+    w.refuge = (b) => this.refuge(b);
     w.builders.length = 0;
     if (this.town) {
       this.planTown(spec.plan ?? 99);
@@ -132,6 +139,7 @@ export class Battle {
       // prepared ground, stakes and parapets: defenders are harder to hurt, in a fortress most of all
       const t = w.teams[this.defender];
       for (let k = 0; k < t.mods.hp.length; k++) { t.mods.hp[k] = 1.12 + this.towers.length * 0.035; t.mods.arrowTaken[k] = 0.7; }
+      w.grit[this.defender] = w.ring ? 0.72 : 0.85; // their own homes behind them
       if (w.ring && w.ring.gaps < WALL_PARTS / 2) t.mods.range[UT.Archer] = 1.25; // shooting down from the parapet
     }
     for (let s = 0; s < 2; s++) for (const f of spec.forces[s]) this.deploy(f, s, true);
@@ -314,7 +322,7 @@ export class Battle {
     for (const u of f.units) {
       if (u.count <= 0) continue;
       const b = w.createBattalion(side, u.type, 0, 0, 0, 1);
-      b.count = u.count; b.kills = u.kills; b.rank = u.rank; b.forming = false; b.tag = f.id;
+      b.count = u.count; b.kills = u.kills; b.rank = u.rank; b.forming = false; b.tag = f.id; b.start = u.count; b.morale = Math.max(0.3, u.morale ?? 1);
       team.typeCount[u.type] += u.count;
       this.owner.set(b.id, f.id); this.homes.set(b.id, u.home);
       S.brought += weight(u.type, u.count); S.men += u.count;
@@ -487,6 +495,19 @@ export class Battle {
     this.shown = this.shown.filter((l) => l.b.alive);
   }
 
+  /** Where a battalion runs to: the way it came, or to the heart of its own town. */
+  private refuge(b: Battalion): P2 {
+    const side = b.team, S = this.sides[side], t = this.town;
+    if (t && side === this.defender && b.inside && !b.lost) { const o = this.spec.forces[1 - side][0].from; return { x: t.x - o.x * 45, z: t.z - o.z * 45 }; }
+    const d = (S.forces.find((q) => q.id === this.owner.get(b.id)) ?? S.forces[0]).from, k = Math.max(Math.abs(d.x), Math.abs(d.z)) || 1;
+    return { x: (d.x / k) * (HALF - 4), z: (d.z / k) * (HALF - 4) };
+  }
+  /** Men who still stand, and half of those who may yet come back. */
+  steady(side: number) {
+    let s = 0;
+    for (const b of this.sim.batList) if (b.team === side) s += weight(b.type, b.count) * (b.broken ? (b.lost ? 0 : 0.5) : 1);
+    return s;
+  }
   strengthOf(side: number) {
     let s = 0;
     for (const b of this.sim.batList) if (b.team === side) s += weight(b.type, b.count);
@@ -544,13 +565,15 @@ export class Battle {
   private judge() {
     if (this.spec.visit) return;
     const w = this.sim;
-    const str = [this.strengthOf(0), this.strengthOf(1)];
+    const str = [this.steady(0), this.steady(1)];
+    this.tell();
     for (let s = 0; s < 2; s++) {
       const S = this.sides[s];
       if (S.routing) { S.routT += 0.5; this.letGo(s); continue; }
+      for (const b of w.batList.filter((q) => q.team === s && q.broken && Math.max(Math.abs(q.ax), Math.abs(q.az)) > HALF - 12)) this.depart(b);
       if (this.over) continue;
       const frac = str[s] / (S.brought || 1), odds = str[1 - s] / (str[s] || 1);
-      if (frac < 0.15 || (frac < 0.3 && odds > 1.3) || (frac < 0.5 && odds > 3.2 && this.captains[s].enabled)) this.rout(s);
+      if (!w.batList.some((b) => b.team === s && b.count && !b.broken) || frac < 0.22 || (frac < 0.42 && odds > 1.5) || (frac < 0.5 && odds > 3.2 && this.captains[s].enabled)) this.rout(s);
     }
     if (this.over) return;
     for (let s = 0; s < 2; s++) {
@@ -560,15 +583,21 @@ export class Battle {
       return;
     }
     // nobody could force a decision: the attackers give up
-    if (w.time > 840 && !this.sides[0].routing && !this.sides[1].routing) this.rout(1 - this.defender, 'Night falls: the attackers withdraw');
+    if (w.time > 840 && !this.sides[0].routing && !this.sides[1].routing) this.rout(1 - this.defender, 'Night falls: the attackers withdraw', true);
+  }
+  /** Battalions that broke or rallied since the last look. */
+  private tell() {
+    const l = this.sim.turns, NAMES = ['pikemen', 'swordsmen', 'archers', 'cavalry', 'engineers'];
+    for (const { b, broke } of l) if (!this.sides[b.team].routing) this.news.push({ text: broke ? `${NAMES[b.type]} break and run!` : `${NAMES[b.type]} have rallied`, side: b.team, arrival: !broke, small: true });
+    l.length = 0;
   }
 
-  /** The side breaks (or is ordered off): everyone makes for the edge they came from. */
-  rout(side: number, text?: string) {
+  /** The side breaks, or goes in good order (`orderly`): everyone makes for the edge they came from. */
+  rout(side: number, text?: string, orderly = false) {
     const S = this.sides[side], w = this.sim;
     if (S.routing || this.over) return;
-    S.routing = true; S.routT = 0;
-    w.teams[side].mods.speed = 1.3;
+    S.routing = true; S.routT = 0; S.orderly = orderly;
+    w.teams[side].mods.speed = orderly ? 1.15 : 1.05;
     const first = this.spec.forces[side][0];
     this.news.push({ text: text ?? (first.id === GARRISON ? 'The garrison breaks!' : `${first.name}'s line breaks!`), side, arrival: false });
     if (this.town && side === this.defender) {
@@ -586,39 +615,53 @@ export class Battle {
       // the way home may be behind the enemy: then run directly away from them
       const ax = b.cx - fc.x, az = b.cz - fc.z, al = Math.hypot(ax, az) || 1;
       if ((ax / al) * d.x + (az / al) * d.z < 0.1) d = { x: ax / al, z: az / al };
-      this.flee(b, d);
+      if (orderly && !b.broken) { this.flee(b, d); b.leaving = true; } else breakUp(w, b, true);
     }
+    w.turns.length = 0;
   }
 
   private flee(b: Battalion, d: P2) {
     const reach = (p: number, v: number) => (Math.abs(v) < 1e-4 ? Infinity : (HALF - 4 - p * Math.sign(v)) / Math.abs(v));
     const t = Math.max(0, Math.min(reach(b.ax, d.x), reach(b.az, d.z)));
+    b.leaving = false;
     this.sim.orderMove(b, b.ax + d.x * t, b.az + d.z * t, d.x, d.z);
+    b.leaving = this.sides[b.team].routing;
   }
 
   /** Routers who reach the edge are safe; stragglers get away in the end. */
   private letGo(side: number) {
     const S = this.sides[side], w = this.sim;
+    // with nobody looking on, whoever has shaken off the pursuit is as good as away: the map takes over from here
+    const clear = (b: Battalion) => b.melee < 0 && S.routT > 5 && !w.batList.some((e) => e.team !== side && e.count > 0 && (e.melee === b.id || Math.hypot(e.cx - b.cx, e.cz - b.cz) < e.radius + b.radius + 25));
+    let gone = 0;
+    for (const l of S.escaped.values()) for (const u of l) gone += u.count;
+    const tail = !this.view && (S.routT > 12 || (S.routT > 5 && this.menOf(side) < gone * 0.3)); // nobody waits for the last few
     for (const b of w.batList.filter((q) => q.team === side)) {
-      const out = Math.max(Math.abs(b.ax), Math.abs(b.az)) > HALF - 16 || (S.routT > 100 && b.melee < 0) || S.routT > 160;
+      const out = tail || (!this.view && clear(b)) || Math.max(Math.abs(b.ax), Math.abs(b.az)) > HALF - 16 || (S.routT > 100 && b.melee < 0) || S.routT > 160;
       if (!out) {
-        if (b.mode !== 'move') this.flee(b, Math.abs(b.ax) > Math.abs(b.az) ? { x: Math.sign(b.ax) || 1, z: 0 } : { x: 0, z: Math.sign(b.az) || 1 });
+        if (!b.broken && b.mode !== 'move') this.flee(b, Math.abs(b.ax) > Math.abs(b.az) ? { x: Math.sign(b.ax) || 1, z: 0 } : { x: 0, z: Math.sign(b.az) || 1 });
         continue;
       }
-      const id = this.owner.get(b.id) ?? GARRISON;
-      if (!S.escaped.has(id)) S.escaped.set(id, []);
-      if (b.count > 0) S.escaped.get(id)!.push({ type: b.type, count: b.count, kills: b.kills, rank: b.rank, home: this.homes.get(b.id) });
-      w.teams[side].typeCount[b.type] -= b.count;
-      b.alive = false; b.selected = false;
-      w.bats[b.id] = undefined;
-      w.batList.splice(w.batList.indexOf(b), 1);
+      this.depart(b);
     }
+  }
+
+  private unit(b: Battalion): Unit { return { type: b.type, count: b.count, kills: b.kills, rank: b.rank, home: this.homes.get(b.id), morale: Math.max(0.1, b.morale) }; }
+  /** Off the field, and out of harm's way. */
+  private depart(b: Battalion) {
+    const S = this.sides[b.team], w = this.sim, id = this.owner.get(b.id) ?? GARRISON;
+    if (!S.escaped.has(id)) S.escaped.set(id, []);
+    if (b.count > 0) S.escaped.get(id)!.push(this.unit(b));
+    w.teams[b.team].typeCount[b.type] -= b.count;
+    b.alive = false; b.selected = false;
+    w.bats[b.id] = undefined;
+    w.batList.splice(w.batList.indexOf(b), 1);
   }
 
   /** The survivors of one force, wherever they are. */
   survivors(side: number, id: number): Unit[] {
     const out = (this.sides[side].escaped.get(id) ?? []).map((u) => ({ ...u }));
-    for (const b of this.sim.batList) if (b.team === side && b.count > 0 && this.owner.get(b.id) === id) out.push({ type: b.type, count: b.count, kills: b.kills, rank: b.rank, home: this.homes.get(b.id) });
+    for (const b of this.sim.batList) if (b.team === side && b.count > 0 && this.owner.get(b.id) === id) out.push(this.unit(b));
     return out;
   }
 

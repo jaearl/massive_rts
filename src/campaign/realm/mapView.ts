@@ -477,14 +477,14 @@ export class MapView {
       const p = this.spot(a), fight = a.state === 'battle';
       if (!v) { v = { figs: [], trail: [], x: p.x, z: p.z, fx: a.fx, fz: a.fz, moving: 0, seen: true }; this.vis.set(a.id, v); }
       v.seen = true;
-      const ox = v.x, oz = v.z, kp = 1 - Math.exp(-dt * (fight ? 3 : 14));
+      const ox = v.x, oz = v.z, kp = 1 - Math.exp(-dt * (fight ? 3 : a.state === 'flee' ? 3 + 11 * a.rally : 14)), wild = a.state === 'flee' ? Math.pow(1 - a.rally, 0.7) : 0;
       v.x += (p.x - v.x) * kp; v.z += (p.z - v.z) * kp;
       const mv = Math.hypot(v.x - ox, v.z - oz) / Math.max(dt, 1e-4);
       let fx = a.fx, fz = a.fz;
       if (fight) { const s = w.site(a.battle); if (s) { fx = s.x - v.x; fz = s.z - v.z; const l = Math.hypot(fx, fz) || 1; fx /= l; fz /= l; } }
       const kt = 1 - Math.exp(-dt * 5);
       v.fx += (fx - v.fx) * kt; v.fz += (fz - v.fz) * kt;
-      const on = a.state === 'march' || a.state === 'flee';
+      const on = a.state === 'march' || (a.state === 'flee' && a.leg < a.path.length);
       v.moving += ((on ? 1 : 0) - v.moving) * kt;
       const last = v.trail[0];
       if (!last || Math.hypot(last.x - v.x, last.z - v.z) > 1.2) { v.trail.unshift({ x: v.x, z: v.z }); if (v.trail.length > 60) v.trail.pop(); }
@@ -520,6 +520,7 @@ export class MapView {
           const push = fight ? Math.max(0, Math.sin(T * 2.6 + f.ph * 2.3)) * gap * (row < 2 ? 0.55 : 0.12) : 0;
           tx = v!.x - dz * lat - dx * (row * gap - push); tz = v!.z + dx * lat - dz * (row * gap - push);
         }
+        if (wild) { const p1 = Math.sin(f.ph * 127.1) * 1.3, p2 = Math.sin(f.ph * 311.7) * 2.2 - 0.8; tx += (-dz * p1 + dx * p2) * gap * 2 * wild; tz += (dx * p1 + dz * p2) * gap * 2 * wild; }
         f.x += (tx - f.x) * ff; f.z += (tz - f.z) * ff;
         let da = Math.atan2(dx, dz) - f.yaw; da = Math.atan2(Math.sin(da), Math.cos(da));
         f.yaw += da * ff;

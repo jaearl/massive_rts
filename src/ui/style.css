@@ -118,3 +118,5 @@ button.armed { border-color: #fff2a8 !important; background: rgba(120, 100, 50, 
 .card { position: relative; }
 .card-wind { position: absolute; left: 0; bottom: 0; height: 2px; background: #e8d27a; } .card-wind.low { background: #ff6a55; }
 .card-grp { position: absolute; right: 3px; top: 1px; font-size: 10px; font-weight: 700; color: #ffe9a8; }
+.card-heart { height: 2px; margin-top: 1px; background: #7fb069; border-radius: 1px; } .card-heart.mid { background: #e0b04a; } .card-heart.low { background: #d8553f; }
+.card.broken { opacity: 0.6; border-color: #fff; } .blabel.shaky { border-color: #ff8a6a; box-shadow: 0 0 0 1px #ff8a6a; } .blabel.broken { background: rgba(240, 236, 225, 0.92); color: #5a1d14; border-color: #fff; }

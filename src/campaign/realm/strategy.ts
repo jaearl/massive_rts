@@ -61,12 +61,12 @@ export class Strategist {
     // 3. worn-out armies go home to fill up
     for (const a of free) {
       if (busy.has(a) || !a.alive) continue;
-      if (a.men >= a.full * 0.6 && a.units.length >= 5) continue;
+      if (a.men >= a.full * 0.6 && a.units.length >= 5 && a.morale >= 0.5) continue;
       const here = c.townAt(a.x, a.z);
       const home = here?.owner === f ? here : c.townsOf(f).filter((t) => t.battle < 0).sort((p, q) => dist(p, a) - p.pop * 0.012 - (dist(q, a) - q.pop * 0.012))[0];
       if (!home) continue;
       // nothing left to gain here and too few to fight alone: join another army
-      if (here === home && a.men >= a.full * 0.9 && a.units.length < 5) {
+      if (here === home && a.men >= a.full * 0.9 && a.units.length < 5 && a.morale >= 0.5) {
         const host = free.filter((b) => b !== a && b.alive && b.units.length + a.units.length <= MAX_BATS).sort((p, q) => dist(p, a) - dist(q, a))[0];
         if (host) { busy.add(a); if (!c.merge(host, a)) c.order(a, host.x, host.z); continue; }
       }
