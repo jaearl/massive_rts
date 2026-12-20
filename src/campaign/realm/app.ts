@@ -69,7 +69,7 @@ export class App {
   private look = 0;
   /** What the mouse is over on the map. */
   over: Army | Town | null = null;
-  private anchor: { x: number; z: number; cx: number; cz: number; t: number } | null = null;
+  private anchor: { x: number; z: number; cx: number; cz: number; t: number; on?: Army; ox?: number; oz?: number } | null = null;
   private lastBrake = -99;
   private now = 0;
   private clouds: HTMLElement;
@@ -238,6 +238,7 @@ export class App {
     if (a) {
       // keep what was under the cursor under the cursor while zooming
       a.t -= dt;
+      if (a.on) { a.x += a.on.x - a.ox!; a.z += a.on.z - a.oz!; a.ox = a.on.x; a.oz = a.on.z; } // an army on the march takes it along
       const p = this.map.pick(a.cx, a.cz);
       if (p) { this.mx += (a.x - p.x) * 0.9; this.mz += (a.z - p.z) * 0.9; }
       if (a.t <= 0) this.anchor = null;
@@ -256,6 +257,7 @@ export class App {
   }
 
   wheel(dy: number, cx: number, cy: number) {
+    if (this.trans && dy > 0) this.next = null; // wants out: don't go down again by ourselves
     if (this.trans || this.ui.modal) return;
     if (this.mode === 'battle') {
       const f = this.cam;
@@ -277,6 +279,7 @@ export class App {
     if (!best) { for (const t of this.campaign.towns) see(t, 1); for (const q of this.campaign.armies) if (q.state !== 'battle') see(q, 0.9); }
     const to = best as BattleSite | Town | Army | null;
     if (to) { this.anchor.x += (to.x - p.x) * 0.5; this.anchor.z += (to.z - p.z) * 0.5; }
+    if (to && !(to instanceof BattleSite) && 'units' in to) Object.assign(this.anchor, { on: to, ox: to.x, oz: to.z });
     if (to && this.zoomGoal > (to instanceof BattleSite ? 0.78 : 0.93)) this.enter(to);
     else if (!to && this.zoomGoal >= 1) this.ui.hint('Only fields here. Lean in on a town, an army or a battle to go down to it.');
   }
@@ -322,9 +325,19 @@ export class App {
   }
   private after: P2 | null = null;
 
+  /** One and the same spot on the map (s) and on the field (o). An army walks on over both, so there it is the army itself. */
+  private hinge(w: BattleSite): { s: P2; o: P2 } {
+    if (w.visit && !w.town) {
+      const a = this.campaign.army(w.armies[0][0]), l = w.battle.sim.batList;
+      if (a) { w.x = a.x; w.z = a.z; }
+      if (l.length) return { s: w, o: centroid(l) };
+    }
+    return { s: w, o: w.battle.town ?? { x: 0, z: 0 } };
+  }
+
   /** The map camera hangs exactly where the field camera does. */
   private slave() {
-    const s = this.watch!, o = s.battle.town ?? { x: 0, z: 0 }, f = this.cam;
+    const { s, o } = this.hinge(this.watch!), f = this.cam;
     this.mx = s.x + (f.x - o.x) / U; this.mz = s.z + (f.z - o.z) / U;
     this.map.look(this.mx, this.mz, f.dist / U, f.yaw);
   }
@@ -383,7 +396,8 @@ export class App {
     const c = centroid(b.sim.batList.filter((q) => q.team === Math.max(0, my))), e = b.town ?? centroid(b.sim.batList.filter((q) => q.team !== Math.max(0, my)));
     const v = b.spec.visit;
     this.aim = b.spec.siege ? { x: o.x + v!.x * 138, z: o.z + v!.z * 138 } : v ? (b.town ? { x: o.x + v.x * 35, z: o.z + v.z * 35 } : c) : { x: c.x * 0.57 + e.x * 0.43, z: c.z * 0.57 + e.z * 0.43 };
-    f.x = o.x + (this.mx - s.x) * U; f.z = o.z + (this.mz - s.z) * U;
+    const h = this.hinge(s);
+    f.x = h.o.x + (this.mx - h.s.x) * U; f.z = h.o.z + (this.mz - h.s.z) * U;
     this.pace = 1; f.pitch = PITCH;
     f.yaw = this.yaw; f.dist = mapDist(this.zoom) * U; f.goal = v && !b.town ? 190 : v ? 290 : 345; this.settle = 2.8;
     if (s.eye) { this.aim = { x: s.eye.x, z: s.eye.z }; f.goal = s.eye.dist; } // back to where we were looking
@@ -420,7 +434,7 @@ export class App {
     if (!!lies?.siege !== !!w.battle.spec.siege) { this.enter(w.town ?? a!); return; } // a siege began, or is over
     if (lies?.siege) { w.battle.develop(lies); w.battle.camp(lies.siege, c.besiegers(lies).reduce((n, q) => n + q.men, 0)); return; }
     if (!a) { w.battle.develop(w.town!); w.battle.encamp(c.camps(w.town!)); w.armies[0] = c.resting(w.town!).map((q) => q.id); return; }
-    const v = w.battle.spec.visit!, gone = this.march && this.march.x * v.x + this.march.z * v.z > 205;
+    const v = w.battle.spec.visit!, gone = this.march && this.march.x * v.x + this.march.z * v.z > 185; // they halt at about 200
     // men on the run are a crowd; as the army rallies they fall back into ranks before our eyes
     for (const b of w.battle.sim.batList) { const run = a.state === 'flee' && !a.orderly && a.rally < 0.35 + ((b.id * 0.37) % 1) * 0.6; if (run !== b.broken) { b.broken = run; if (run) b.ox = b.tx; } }
     if ((a.state !== 'idle' && a.path.length > 0) !== !!w.battle.spec.march || gone) this.enter(a); // set off, arrived, or marched out of this country
