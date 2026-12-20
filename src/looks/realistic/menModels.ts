@@ -20,7 +20,9 @@ const o = (c: number, extra: Partial<PartOpts> = {}): PartOpts => ({ c, ...extra
 
 type Kit = 'pike' | 'sword' | 'archer' | 'rider' | 'builder';
 
-interface BodyOpt { kit: Kit; y0?: number; torsoLayer: L; torsoTeam: number; sleeve: L; sleeveC: number; sleeveTeam: number; }
+interface BodyOpt { kit: Kit; y0?: number; torsoLayer: L; torsoTeam: number; sleeve: L; sleeveC: number; sleeveTeam: number;
+  /** Split legs at the knee (models of the dying). */
+  joints?: boolean; }
 
 const SHOULDER = 1.4, HIP = 0.9;
 
@@ -68,13 +70,25 @@ function head(b: PartBuilder, kit: Kit, y0: number, near: boolean) {
   }
 }
 
+/** Legs that bend at the knee. */
+function legs(b: PartBuilder, near: boolean, boots: boolean, y0: number) {
+  for (const [sx, limb] of [[-1, Limb.LegL], [1, Limb.LegR]] as [number, Limb][]) {
+    const x = sx * 0.1, leg = { limb, piv: [HIP, 0] as [number, number] }, n = near ? 6 : 4;
+    const hose = o(C.hose, { m: L.Cloth, vk: Var.Hose, ...leg }), dark = o(C.darkLeather, { m: L.Leather, ...leg });
+    b.seg([x, HIP + y0, 0], [x, 0.46 + y0, 0], 0.085, 0.071, n, hose);
+    b.seg([x, 0.5 + y0, 0], [x, 0.09 + y0, 0], 0.07, 0.058, n, { ...(boots ? dark : hose), seg: 1 });
+    b.box(0.1, 0.08, 0.25, { ...dark, seg: 2, pos: [x, 0.04 + y0, 0.04] });
+  }
+}
+
 /** Torso, arms, legs. Arms: left = ArmL (pivot at the shoulder), right = ArmR or a kit-specific channel. */
 function body(b: PartBuilder, p: BodyOpt, near: boolean) {
   const y0 = p.y0 ?? 0;
   const s6 = near ? 8 : 5;
   const seated = p.kit === 'rider';
   // legs
-  if (!seated) {
+  if (p.joints) legs(b, near, seated, y0);
+  else if (!seated) {
     for (const [sx, limb] of [[-1, Limb.LegL], [1, Limb.LegR]] as [number, Limb][]) {
       const x = sx * 0.1;
       b.seg([x, HIP, 0], [x, 0.09, 0], 0.085, 0.058, near ? 6 : 4, o(C.hose, { m: L.Cloth, vk: Var.Hose, limb, piv: [HIP, 0] }));
@@ -99,7 +113,7 @@ function body(b: PartBuilder, p: BodyOpt, near: boolean) {
   // arms
   const sh = SHOULDER + y0;
   const armL = p.kit === 'archer' ? Limb.BowArm : Limb.ArmL;
-  const armR = p.kit === 'archer' ? Limb.DrawArm : p.kit === 'builder' ? Limb.Hammer : p.kit === 'pike' || p.kit === 'rider' ? Limb.None : Limb.ArmR;
+  const armR = p.kit === 'archer' ? Limb.DrawArm : p.kit === 'builder' ? Limb.Hammer : p.kit === 'pike' || p.kit === 'rider' ? (p.joints ? Limb.ArmHold : Limb.None) : Limb.ArmR;
   const handFwd = p.kit === 'pike' ? 0.22 : 0.06;
   for (const [sx, limb] of [[-1, armL], [1, armR]] as [number, Limb][]) {
     const fwd = sx > 0 ? handFwd : (p.kit === 'pike' ? 0.18 : 0.08);
@@ -107,16 +121,20 @@ function body(b: PartBuilder, p: BodyOpt, near: boolean) {
     const elbow: V3 = [sx * 0.27, sh - 0.27, 0.0];
     const so = o(p.sleeveC, { m: p.sleeve, team: p.sleeveTeam, vk: p.kit === 'builder' ? Var.Cloth : Var.None, limb, piv: [sh, 0], uv: 0.3 });
     b.seg([sx * 0.24, sh, 0], elbow, 0.068, 0.058, near ? 6 : 4, so);
-    b.seg(elbow, hand, 0.058, 0.048, near ? 6 : 4, so);
-    b.ico(0.045, o(C.skin, { m: L.Skin, vk: Var.Skin, limb, piv: [sh, 0], pos: [hand[0], hand[1] - 0.03, hand[2]] }));
+    const seg = 1 + Math.atan2(fwd, elbow[1] - hand[1]) / 2;
+    b.seg(elbow, hand, 0.058, 0.048, near ? 6 : 4, { ...so, seg });
+    b.ico(0.045, o(C.skin, { m: L.Skin, vk: Var.Skin, seg, limb, piv: [sh, 0], pos: [hand[0], hand[1] - 0.03, hand[2]] }));
   }
 }
 
-function footSoldier(type: number, near: boolean) {
-  const b = new PartBuilder(Rig.Foot);
+/** Bend of the right / left elbow at rest with a sword or shield, as the forearm's segment code. */
+const SWORD_SEG = 1 + Math.atan2(0.06, 0.23) / 2, SHIELD_SEG = 1 + Math.atan2(0.08, 0.23) / 2;
+
+function footSoldier(type: number, near: boolean, joints = false) {
+  const b = new PartBuilder(joints ? Rig.DyingMan : Rig.Foot);
   switch (type) {
     case UT.Pike: {
-      body(b, { kit: 'pike', torsoLayer: L.Quilt, torsoTeam: 1, sleeve: L.Quilt, sleeveC: C.gambeson, sleeveTeam: 0.8 }, near);
+      body(b, { joints, kit: 'pike', torsoLayer: L.Quilt, torsoTeam: 1, sleeve: L.Quilt, sleeveC: C.gambeson, sleeveTeam: 0.8 }, near);
       head(b, 'pike', 0, near);
       // 5 m pike, upright at rest, held at the hand (pivot); levelled in the shader
       const hx = 0.27, hy = SHOULDER - 0.42, hz = 0.2;
@@ -129,23 +147,23 @@ function footSoldier(type: number, near: boolean) {
       break;
     }
     case UT.Sword: {
-      body(b, { kit: 'sword', torsoLayer: L.Cloth, torsoTeam: 1, sleeve: L.Mail, sleeveC: C.mail, sleeveTeam: 0 }, near);
+      body(b, { joints, kit: 'sword', torsoLayer: L.Cloth, torsoTeam: 1, sleeve: L.Mail, sleeveC: C.mail, sleeveTeam: 0 }, near);
       head(b, 'sword', 0, near);
       // mail skirt below the surcoat
       b.cyl(0.25, 0.29, 0.14, near ? 8 : 5, o(C.mail, { m: L.Mail, pos: [0, 0.52, 0], uv: 0.25 }));
       // arming sword in the right hand
       const hand: V3 = [0.27, SHOULDER - 0.5, 0.06];
-      const sw = o(C.steel, { m: L.Steel, limb: Limb.ArmR, piv: [SHOULDER, 0] });
+      const sw = o(C.steel, { m: L.Steel, limb: joints ? Limb.Sword : Limb.ArmR, seg: SWORD_SEG, piv: [SHOULDER, 0] });
       const tip: V3 = [0.27, hand[1] + 0.62, hand[2] + 0.55];
       b.seg([hand[0], hand[1] + 0.06, hand[2] + 0.05], tip, 0.022, 0.006, 4, { ...sw, flat: true });
       b.seg([0.27, hand[1], hand[2] - 0.02], [0.27, hand[1] + 0.06, hand[2] + 0.04], 0.018, 0.018, 4, { ...sw, c: C.darkLeather, m: L.Leather });
       b.box(0.2, 0.025, 0.03, { ...sw, c: C.iron, pos: [0.27, hand[1] + 0.06, hand[2] + 0.05], rot: [-0.73, 0, 0] });
       // heater shield on the left arm, painted in team colours with a pale cross
-      shield(b, [-0.3, 1.05, 0.24], near);
+      shield(b, [-0.3, 1.05, 0.24], near, [SHOULDER, 0], joints ? Limb.Shield : Limb.ArmL);
       break;
     }
     case UT.Archer: {
-      body(b, { kit: 'archer', torsoLayer: L.Cloth, torsoTeam: 1, sleeve: L.Cloth, sleeveC: C.linen, sleeveTeam: 0.5 }, near);
+      body(b, { joints, kit: 'archer', torsoLayer: L.Cloth, torsoTeam: 1, sleeve: L.Cloth, sleeveC: C.linen, sleeveTeam: 0.5 }, near);
       head(b, 'archer', 0, near);
       // leather jerkin over the tunic
       b.cyl(0.226, 0.2, 0.36, near ? 8 : 5, o(C.leather, { m: L.Leather, vk: Var.Leather, pos: [0, 1.2, 0], scl: [1, 1, 0.8] }), true);
@@ -166,28 +184,39 @@ function footSoldier(type: number, near: boolean) {
 }
 
 /** Heater shield (team colour face, iron rim, pale cross) on the left arm. */
-function shield(b: PartBuilder, c: V3, near: boolean, piv: [number, number] = [SHOULDER, 0]) {
+function shield(b: PartBuilder, c: V3, near: boolean, piv: [number, number] = [SHOULDER, 0], limb = Limb.ArmL) {
   const sh = new THREE.Shape();
   sh.moveTo(-0.27, 0.32); sh.lineTo(0.27, 0.32); sh.lineTo(0.27, 0.05);
   sh.quadraticCurveTo(0.25, -0.25, 0, -0.42); sh.quadraticCurveTo(-0.25, -0.25, -0.27, 0.05); sh.closePath();
   const face = new THREE.ExtrudeGeometry(sh, { depth: 0.035, bevelEnabled: false, curveSegments: near ? 4 : 2 });
   const rot: V3 = [0, -0.35, 0];
-  b.add(face, o(C.team, { m: L.Wood, team: 1, limb: Limb.ArmL, piv, pos: c, rot, uv: 0.7 }));
+  b.add(face, o(C.team, { m: L.Wood, team: 1, limb, seg: SHIELD_SEG, piv, pos: c, rot, uv: 0.7 }));
   if (near) {
     const sx = Math.sin(-0.35), cz = Math.cos(-0.35);
     const fz = 0.04; // in front of the face
     const fp: V3 = [c[0] + sx * fz, c[1], c[2] + cz * fz];
-    b.box(0.07, 0.6, 0.012, o(C.white, { m: L.Cloth, limb: Limb.ArmL, piv, pos: [fp[0], fp[1] - 0.04, fp[2]], rot }));
-    b.box(0.46, 0.07, 0.012, o(C.white, { m: L.Cloth, limb: Limb.ArmL, piv, pos: [fp[0], fp[1] + 0.1, fp[2]], rot }));
+    b.box(0.07, 0.6, 0.012, o(C.white, { m: L.Cloth, limb, seg: SHIELD_SEG, piv, pos: [fp[0], fp[1] - 0.04, fp[2]], rot }));
+    b.box(0.46, 0.07, 0.012, o(C.white, { m: L.Cloth, limb, seg: SHIELD_SEG, piv, pos: [fp[0], fp[1] + 0.1, fp[2]], rot }));
   }
 }
 
+function midArm(b: PartBuilder, sx: number, arm: PartOpts, y0 = 0) {
+  b.box(0.1, 0.3, 0.11, { ...arm, pos: [sx * 0.27, SHOULDER - 0.13 + y0, 0.02] });
+  b.box(0.09, 0.27, 0.1, { ...arm, seg: 1, pos: [sx * 0.27, SHOULDER - 0.37 + y0, 0.02] });
+}
+function midLeg(b: PartBuilder, sx: number, leg: PartOpts, y0 = 0) {
+  b.box(0.13, 0.46, 0.15, { ...leg, pos: [sx * 0.1, 0.69 + y0, 0.01] });
+  b.box(0.12, 0.46, 0.15, { ...leg, seg: 1, pos: [sx * 0.1, 0.27 + y0, 0.01] });
+}
+
 /** Middle distance (roughly 10-30 px tall): same silhouette and animation, a fraction of the triangles. */
-function footSoldierMid(type: number) {
-  const b = new PartBuilder(Rig.Foot);
+function footSoldierMid(type: number, joints = false) {
+  const b = new PartBuilder(joints ? Rig.DyingMan : Rig.Foot);
   const team = type === UT.Pike ? L.Quilt : L.Cloth;
   for (const [sx, limb] of [[-1, Limb.LegL], [1, Limb.LegR]] as [number, Limb][]) {
-    b.box(0.13, 0.86, 0.15, o(C.hose, { m: L.Cloth, vk: Var.Hose, limb, piv: [HIP, 0], pos: [sx * 0.1, 0.47, 0.01] }));
+    const leg = o(C.hose, { m: L.Cloth, vk: Var.Hose, limb, piv: [HIP, 0] });
+    if (joints) midLeg(b, sx, leg);
+    else b.box(0.13, 0.86, 0.15, { ...leg, pos: [sx * 0.1, 0.47, 0.01] });
   }
   b.cyl(0.21, 0.27, 0.95, 5, o(C.team, { m: team, team: 1, pos: [0, 1.04, 0], scl: [1, 1, 0.8] }));
   b.ico(0.12, o(C.skin, { m: L.Skin, vk: Var.Skin, pos: [0, 1.6, 0] }));
@@ -203,17 +232,19 @@ function footSoldierMid(type: number) {
   }
   const sleeve = type === UT.Sword ? C.mail : type === UT.Pike ? C.gambeson : C.linen;
   const armL = type === UT.Archer ? Limb.BowArm : Limb.ArmL;
-  const armR = type === UT.Archer ? Limb.DrawArm : type === UT.Pike ? Limb.None : Limb.ArmR;
+  const armR = type === UT.Archer ? Limb.DrawArm : type === UT.Pike ? (joints ? Limb.ArmHold : Limb.None) : Limb.ArmR;
   for (const [sx, limb] of [[-1, armL], [1, armR]] as [number, Limb][]) {
-    b.box(0.1, 0.52, 0.11, o(sleeve, { m: type === UT.Sword ? L.Mail : L.Cloth, team: type === UT.Sword ? 0 : 0.6, limb, piv: [SHOULDER, 0], pos: [sx * 0.27, SHOULDER - 0.24, 0.03] }));
+    const arm = o(sleeve, { m: type === UT.Sword ? L.Mail : L.Cloth, team: type === UT.Sword ? 0 : 0.6, limb, piv: [SHOULDER, 0] });
+    if (joints) midArm(b, sx, arm);
+    else b.box(0.1, 0.52, 0.11, { ...arm, pos: [sx * 0.27, SHOULDER - 0.24, 0.03] });
   }
   if (type === UT.Pike) {
     const hy = SHOULDER - 0.42;
     b.cyl(0.03, 0.03, 5.0, 3, o(C.wood, { m: L.Wood, limb: Limb.Pole, piv: [hy, 0.2], pos: [0.27, hy + 1.45, 0.2] }));
     b.cone(0.045, 0.3, 3, o(C.steel, { m: L.Steel, limb: Limb.Pole, piv: [hy, 0.2], pos: [0.27, hy + 4.1, 0.2] }));
   } else if (type === UT.Sword) {
-    b.box(0.03, 0.75, 0.05, o(C.steel, { m: L.Steel, limb: Limb.ArmR, piv: [SHOULDER, 0], pos: [0.27, 1.22, 0.35], rot: [0.73, 0, 0] }));
-    b.box(0.55, 0.68, 0.05, o(C.team, { m: L.Wood, team: 1, limb: Limb.ArmL, piv: [SHOULDER, 0], pos: [-0.3, 1.05, 0.26], rot: [0, -0.35, 0] }));
+    b.box(0.03, 0.75, 0.05, o(C.steel, { m: L.Steel, limb: joints ? Limb.Sword : Limb.ArmR, seg: SWORD_SEG, piv: [SHOULDER, 0], pos: [0.27, 1.22, 0.35], rot: [0.73, 0, 0] }));
+    b.box(0.55, 0.68, 0.05, o(C.team, { m: L.Wood, team: 1, limb: joints ? Limb.Shield : Limb.ArmL, seg: SHIELD_SEG, piv: [SHOULDER, 0], pos: [-0.3, 1.05, 0.26], rot: [0, -0.35, 0] }));
   } else {
     b.box(0.04, 1.6, 0.05, o(C.wood, { m: L.Wood, limb: Limb.Bow, piv: [SHOULDER, 0], pos: [-0.27, 0.95, 0.15] }));
     b.box(0.1, 0.5, 0.1, o(C.leather, { m: L.Leather, pos: [0.12, 1.12, -0.2], rot: [-0.25, 0, -0.25] }));
@@ -275,8 +306,8 @@ function horse(b: PartBuilder, lod: 0 | 1 | 2) {
     const leg = { ...coat, limb, piv: [top, z] as [number, number] };
     const knee: V3 = [x, 0.58, z + (f > 0 ? 0.04 : -0.1)];
     b.seg([x, top, z], knee, f > 0 ? 0.1 : 0.13, 0.06, near ? 6 : 4, leg);
-    b.seg(knee, [x, 0.1, z], 0.05, 0.045, near ? 5 : 4, leg);
-    b.cyl(0.06, 0.065, 0.1, near ? 6 : 4, { ...leg, c: C.hoof, m: L.Leather, vk: Var.None, pos: [x, 0.05, z + 0.01] });
+    b.seg(knee, [x, 0.1, z], 0.05, 0.045, near ? 5 : 4, { ...leg, seg: 1 });
+    b.cyl(0.06, 0.065, 0.1, near ? 6 : 4, { ...leg, seg: 1, c: C.hoof, m: L.Leather, vk: Var.None, pos: [x, 0.05, z + 0.01] });
   }
   // tail
   b.seg([0, 1.4, -0.85], [0, 0.85, -1.05], 0.07, 0.035, 5, { ...coat, c: C.hair, vk: Var.Hair, limb: Limb.Tail, piv: [1.4, -0.85] });
@@ -290,9 +321,10 @@ function horse(b: PartBuilder, lod: 0 | 1 | 2) {
   b.box(0.42, 0.18, 0.08, o(C.darkLeather, { m: L.Leather, pos: [0, 1.65, -0.28] }));
 }
 
-function cavalry(lod: 0 | 1 | 2) {
-  const b = new PartBuilder(Rig.Horse);
+function cavalry(lod: 0 | 1 | 2, joints = false) {
+  const b = new PartBuilder(joints ? Rig.DyingHorse : Rig.Horse);
   horse(b, lod);
+  if (joints) b.rig = Rig.DyingRider;
   const y0 = 0.72; // rider's hip on the saddle
   if (lod === 2) {
     b.box(0.46, 0.7, 0.36, o(C.team, { m: L.Flat, team: 1, pos: [0, 1.95, -0.05] }));
@@ -302,15 +334,18 @@ function cavalry(lod: 0 | 1 | 2) {
   }
   const near = lod === 0;
   if (near) {
-    body(b, { kit: 'rider', y0, torsoLayer: L.Cloth, torsoTeam: 1, sleeve: L.Mail, sleeveC: C.mail, sleeveTeam: 0 }, true);
+    body(b, { joints, kit: 'rider', y0, torsoLayer: L.Cloth, torsoTeam: 1, sleeve: L.Mail, sleeveC: C.mail, sleeveTeam: 0 }, true);
     head(b, 'rider', y0, true);
-    shield(b, [-0.32, 1.05 + y0, 0.18], true, [SHOULDER + y0, 0]);
+    shield(b, [-0.32, 1.05 + y0, 0.18], true, [SHOULDER + y0, 0], joints ? Limb.Shield : Limb.ArmL);
   } else {
     b.cyl(0.21, 0.27, 0.95, 5, o(C.team, { m: L.Cloth, team: 1, pos: [0, 1.04 + y0, 0], scl: [1, 1, 0.8] }));
     b.ico(0.12, o(C.skin, { m: L.Skin, vk: Var.Skin, pos: [0, 1.6 + y0, 0] }));
     b.cone(0.14, 0.22, 5, o(C.steel, { m: L.Steel, pos: [0, 1.72 + y0, 0] }));
-    for (const sx of [-1, 1]) b.box(0.12, 0.6, 0.14, o(C.hose, { m: L.Cloth, vk: Var.Hose, pos: [sx * 0.32, 1.0 + y0 - 0.35, 0.1], rot: [0.3, 0, 0] }));
-    b.box(0.5, 0.6, 0.05, o(C.team, { m: L.Wood, team: 1, pos: [-0.32, 1.05 + y0, 0.18], rot: [0, -0.35, 0] }));
+    if (joints) for (const [sx, leg, arm] of [[-1, Limb.LegL, Limb.ArmL], [1, Limb.LegR, Limb.ArmR]] as [number, Limb, Limb][]) {
+      midLeg(b, sx, o(C.hose, { m: L.Cloth, vk: Var.Hose, limb: leg }), y0);
+      midArm(b, sx, o(C.mail, { m: L.Mail, limb: arm }), y0);
+    } else for (const sx of [-1, 1]) b.box(0.12, 0.6, 0.14, o(C.hose, { m: L.Cloth, vk: Var.Hose, pos: [sx * 0.32, 1.0 + y0 - 0.35, 0.1], rot: [0.3, 0, 0] }));
+    b.box(0.5, 0.6, 0.05, o(C.team, { m: L.Wood, team: 1, limb: joints ? Limb.Shield : Limb.None, seg: SHIELD_SEG, pos: [-0.32, 1.05 + y0, 0.18], rot: [0, -0.35, 0] }));
   }
   // lance: upright on the march, couched at the charge and in melee
   const hy = SHOULDER + y0 - 0.45, hz = 0.2;
@@ -329,30 +364,34 @@ function cavalry(lod: 0 | 1 | 2) {
 // Catapult
 // ---------------------------------------------------------------------------------------------
 
-function catapult(lod: 0 | 1 | 2) {
-  const b = new PartBuilder(Rig.Static);
+function catapult(lod: 0 | 1 | 2, dying = false) {
+  const b = new PartBuilder(dying ? Rig.DyingEngine : Rig.Static);
+  // how it breaks up (read for the dying only): part number, and its pivot (seg = x, piv = y, z)
+  const part = (n: number, x: number, y: number, z: number) => ({ limb: n as Limb, seg: x, piv: [y, z] as [number, number] });
   const wood = o(C.wood, { m: L.Wood, uv: 1.2 }), dark = o(C.darkWood, { m: L.Wood, uv: 1.2 });
-  b.box(0.18, 0.22, 2.3, { ...wood, pos: [-0.6, 0.6, 0] });
-  b.box(0.18, 0.22, 2.3, { ...wood, pos: [0.6, 0.6, 0] });
-  for (const z of [-0.9, 0.9]) b.box(1.4, 0.16, 0.16, { ...wood, pos: [0, 0.62, z] });
+  const frame = part(1, 0, 0.6, 0), uprights = part(3, 0, 0.7, 0.25), arm = part(4, 0, 1.4, -0.35), banner = part(6, 0.7, 0.6, -0.5);
+  b.box(0.18, 0.22, 2.3, { ...wood, ...frame, pos: [-0.6, 0.6, 0] });
+  b.box(0.18, 0.22, 2.3, { ...wood, ...frame, pos: [0.6, 0.6, 0] });
+  for (const z of [-0.9, 0.9]) b.box(1.4, 0.16, 0.16, { ...wood, ...frame, pos: [0, 0.62, z] });
   for (const [wx, wz] of [[-0.8, 0.75], [0.8, 0.75], [-0.8, -0.75], [0.8, -0.75]] as [number, number][]) {
-    b.cyl(0.42, 0.42, 0.12, lod === 0 ? 12 : 7, { ...dark, pos: [wx, 0.42, wz], rot: [0, 0, Math.PI / 2] });
-    if (lod === 0) b.cyl(0.43, 0.43, 0.05, 12, o(C.iron, { m: L.Steel, pos: [wx, 0.42, wz], rot: [0, 0, Math.PI / 2] }), true);
+    const wheel = part(2, wx, 0.42, wz);
+    b.cyl(0.42, 0.42, 0.12, lod === 0 ? 12 : 7, { ...dark, ...wheel, pos: [wx, 0.42, wz], rot: [0, 0, Math.PI / 2] });
+    if (lod === 0) b.cyl(0.43, 0.43, 0.05, 12, o(C.iron, { m: L.Steel, ...wheel, pos: [wx, 0.42, wz], rot: [0, 0, Math.PI / 2] }), true);
   }
   // A-frame uprights and crossbar
   for (const sx of [-1, 1]) {
-    b.seg([sx * 0.55, 0.7, -0.2], [sx * 0.45, 1.85, 0.25], 0.08, 0.07, 4, wood);
-    b.seg([sx * 0.55, 0.7, 0.75], [sx * 0.45, 1.85, 0.25], 0.07, 0.06, 4, wood);
+    b.seg([sx * 0.55, 0.7, -0.2], [sx * 0.45, 1.85, 0.25], 0.08, 0.07, 4, { ...wood, ...uprights });
+    b.seg([sx * 0.55, 0.7, 0.75], [sx * 0.45, 1.85, 0.25], 0.07, 0.06, 4, { ...wood, ...uprights });
   }
-  b.box(1.1, 0.14, 0.14, { ...dark, pos: [0, 1.78, 0.25] });
+  b.box(1.1, 0.14, 0.14, { ...dark, ...uprights, pos: [0, 1.78, 0.25] });
   // throwing arm, cup and counterweight
-  b.box(0.14, 0.14, 2.6, { ...wood, pos: [0, 1.4, -0.35], rot: [-0.45, 0, 0] });
-  b.cyl(0.22, 0.15, 0.18, 8, o(C.darkLeather, { m: L.Leather, pos: [0, 1.95, -1.5] }));
-  b.box(0.62, 0.55, 0.55, o(C.stoneDark, { m: L.Rubble, pos: [0, 0.95, 0.7] }));
-  b.box(0.05, 0.6, 0.45, o(C.team, { m: L.Cloth, team: 1, pos: [0.7, 1.3, -0.6] }));
-  b.box(0.04, 1.2, 0.04, o(C.darkWood, { m: L.Wood, pos: [0.7, 1.2, -0.38] }));
-  if (lod === 0) b.ico(0.22, o(C.stone, { m: L.Rubble, pos: [0, 2.08, -1.5] }));
-  return b.build();
+  b.box(0.14, 0.14, 2.6, { ...wood, ...arm, pos: [0, 1.4, -0.35], rot: [0.45, 0, 0] });
+  b.cyl(0.22, 0.15, 0.18, 8, o(C.darkLeather, { m: L.Leather, ...arm, pos: [0, 1.95, -1.5] }));
+  b.box(0.62, 0.55, 0.55, o(C.stoneDark, { m: L.Rubble, ...part(5, 0, 0.95, 0.7), pos: [0, 0.95, 0.7] }));
+  b.box(0.05, 0.6, 0.45, o(C.team, { m: L.Cloth, team: 1, ...banner, pos: [0.7, 1.3, -0.6] }));
+  b.box(0.04, 1.2, 0.04, o(C.darkWood, { m: L.Wood, ...banner, pos: [0.7, 1.2, -0.38] }));
+  if (lod === 0) b.ico(0.22, o(C.stone, { m: L.Rubble, ...part(7, 0, 2.08, -1.5), pos: [0, 2.08, -1.5] }));
+  return b.build(dying ? false : undefined);
 }
 
 /** Men a few pixels tall: the right colours in the right places out of open tubes, about 20 to 50 triangles. */
@@ -362,7 +401,7 @@ function unitTiny(type: number) {
     const b = new PartBuilder(Rig.Static);
     const wood = o(C.wood, { m: L.Flat });
     b.box(1.5, 0.35, 2.8, { ...wood, pos: [0, 0.75, 0] });
-    b.box(0.2, 0.2, 2.6, { ...wood, pos: [0, 1.4, -0.35], rot: [-0.45, 0, 0] });
+    b.box(0.2, 0.2, 2.6, { ...wood, pos: [0, 1.4, -0.35], rot: [0.45, 0, 0] });
     for (const sx of [-1, 1]) b.box(0.15, 0.9, 2.5, o(C.darkWood, { m: L.Flat, pos: [sx * 0.85, 0.45, 0] }));
     return b.build();
   }
@@ -404,54 +443,11 @@ export function builderGeo() {
   return b.build();
 }
 
-/**
- * Fallen soldier lying on his back (head at +z): tunic with skirt and belt, bent limbs, boots, shield and sword.
- * Limb pivots are (x, z) here; the vertex shader turns each limb by a per-man angle so no two lie alike.
- */
-export function corpseGeo() {
-  const b = new PartBuilder(Rig.Fallen);
-  const cloth = o(C.team, { m: L.Quilt, team: 1, uv: 0.4 });
-  b.cyl(0.23, 0.17, 0.5, 7, { ...cloth, pos: [0, 0.14, 0.3], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.6] });   // chest
-  b.cyl(0.17, 0.27, 0.42, 7, { ...cloth, pos: [0, 0.11, -0.14], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.42] }); // skirt
-  b.cyl(0.185, 0.185, 0.06, 7, o(C.leather, { m: L.Leather, vk: Var.Leather, pos: [0, 0.135, 0.06], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.64] }));
-  b.sphere(0.105, 6, 4, o(C.skin, { m: L.Skin, vk: Var.Skin, pos: [0.02, 0.13, 0.68], scl: [0.95, 1, 1.12] }));
-  // a helmet still on (A), rolled away (B), or bare-headed with a mail coif
-  b.sphere(0.12, 6, 2, o(C.steel, { m: L.Steel, vk: Var.HelmA, pos: [0.02, 0.13, 0.7], rot: [1.45, 0, 0], scl: [1, 1.15, 1] }), Math.PI / 2);
-  b.sphere(0.12, 6, 2, o(C.steel, { m: L.Steel, vk: Var.HelmB, pos: [0.32, 0.07, 0.95], rot: [0.5, 0, 1.2] }), Math.PI / 2);
-  b.sphere(0.12, 6, 2, o(C.mail, { m: L.Mail, vk: Var.NoHelm, pos: [0.02, 0.12, 0.7], rot: [1.45, 0, 0] }), Math.PI / 2);
-  for (const sx of [-1, 1]) {
-    const leg = { limb: sx < 0 ? Limb.LegL : Limb.LegR, piv: [sx * 0.1, -0.2] as [number, number] };
-    const bend = sx > 0 ? 0.16 : 0.03; // one knee drawn up and out
-    const knee: V3 = [sx * (0.15 + bend), 0.1 + bend * 0.5, -0.6], foot: V3 = [sx * 0.17, 0.07, -0.98];
-    b.seg([sx * 0.1, 0.11, -0.2], knee, 0.085, 0.07, 5, o(C.hose, { m: L.Cloth, vk: Var.Hose, ...leg }));
-    b.seg(knee, foot, 0.068, 0.05, 5, o(C.hose, { m: L.Cloth, vk: Var.Hose, ...leg }));
-    b.box(0.1, 0.2, 0.09, o(C.darkLeather, { m: L.Leather, ...leg, pos: [foot[0] + sx * 0.02, 0.1, foot[2] - 0.04], rot: [0, 0, -sx * 0.6] }));
-    const arm = { limb: sx < 0 ? Limb.ArmL : Limb.ArmR, piv: [sx * 0.2, 0.48] as [number, number] };
-    const elbow: V3 = [sx * 0.42, 0.08, 0.36], hand: V3 = [sx * 0.6, 0.06, 0.52];
-    b.seg([sx * 0.2, 0.14, 0.48], elbow, 0.07, 0.058, 5, { ...cloth, ...arm });
-    b.seg(elbow, hand, 0.056, 0.045, 5, { ...cloth, ...arm });
-    b.box(0.08, 0.05, 0.1, o(C.skin, { m: L.Skin, vk: Var.Skin, ...arm, pos: [sx * 0.64, 0.055, 0.56] }));
-  }
-  // the sword lies by the open right hand and turns with the arm
-  const sw = { limb: Limb.ArmR, piv: [0.2, 0.48] as [number, number] };
-  b.box(0.045, 0.015, 0.75, o(C.steel, { m: L.Steel, ...sw, pos: [0.78, 0.03, 0.95], rot: [0, 0.25, 0] }));
-  b.box(0.2, 0.025, 0.035, o(C.iron, { m: L.Steel, ...sw, pos: [0.685, 0.035, 0.6], rot: [0, 0.25, 0] }));
-  return b.build(false);
-}
-
-/** The same fallen man from a distance: tunic, head and four limbs, with the same per-man sprawl. */
-export function corpseGeoLow() {
-  const b = new PartBuilder(Rig.Fallen);
-  const cloth = o(C.team, { m: L.Quilt, team: 1, uv: 0.4 });
-  b.cyl(0.22, 0.17, 0.5, 5, { ...cloth, pos: [0, 0.13, 0.3], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.6] });
-  b.cyl(0.16, 0.26, 0.42, 5, { ...cloth, pos: [0, 0.1, -0.14], rot: [Math.PI / 2, 0, 0], scl: [1, 1, 0.42] });
-  b.sphere(0.115, 5, 3, o(C.skin, { m: L.Skin, vk: Var.Skin, pos: [0.02, 0.12, 0.68] }));
-  b.cone(0.13, 0.16, 5, o(C.steel, { m: L.Steel, vk: Var.HelmA, pos: [0.02, 0.13, 0.76], rot: [Math.PI / 2, 0, 0] }));
-  for (const sx of [-1, 1]) {
-    b.seg([sx * 0.1, 0.1, -0.2], [sx * 0.2, 0.07, -1.0], 0.085, 0.06, 3, o(C.hose, { m: L.Cloth, vk: Var.Hose, limb: sx < 0 ? Limb.LegL : Limb.LegR, piv: [sx * 0.1, -0.2] }));
-    b.seg([sx * 0.2, 0.12, 0.48], [sx * 0.6, 0.06, 0.52], 0.07, 0.05, 3, { ...cloth, limb: sx < 0 ? Limb.ArmL : Limb.ArmR, piv: [sx * 0.2, 0.48] });
-  }
-  return b.build(false);
+/** The dying and the dead: the same men, horses and engines with extra joints, posed by menDying.ts. */
+export function fallGeo(type: number, lod: 0 | 1) {
+  if (type === UT.Cav) return cavalry(lod, true);
+  if (type === UT.Siege) return catapult(lod, true);
+  return lod === 0 ? footSoldier(type, true, true) : footSoldierMid(type, true);
 }
 
 // ---------------------------------------------------------------------------------------------

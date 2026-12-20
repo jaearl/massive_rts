@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BUILDING_TYPE_COUNT, HALF, TICK, UNIT_TYPE_COUNT, UT } from '../../core/config';
 import type { Game } from '../../core/game';
+import { Cause } from '../../core/soldiers';
 import { rng } from '../../core/terrain';
 import type { CamInfo } from '../../render/effects';
 import { flagGeometry } from '../../render/models';
@@ -9,13 +10,16 @@ import { GREY_HAZE, SUN_DIR, SUN_GREY, distantHills, fogFarFor, installAtmospher
 import { Grass } from './grass';
 import { LandData, WxU, groundGeometry, groundMaterial, makeLandData, updateGround } from './ground';
 import { LandTextures, makeTextures } from './landTextures';
+import { FALL_TIME, Fall } from './menDying';
 import { menDepthMaterial, menMaterial, shared } from './menMaterial';
-import { buildingGeo, builderGeo, corpseGeo, corpseGeoLow, houseGeo, unitGeo } from './menModels';
+import { buildingGeo, builderGeo, fallGeo, houseGeo, unitGeo } from './menModels';
 import { broadleaf, conifer, treeMaterial } from './trees';
 import { waterMaterial } from './water';
 
 const MAX_BLD = 400;
 const OCC_N = 512;
+/** The dead kept on the field, the floats kept for each (see takeDeaths), and how many may be falling at once. */
+const DEAD_MAX = 2500, DEAD = 22, FALL_MAX = 600;
 /** Distance (m, camera to tile edge) inside which trees use the detailed model. */
 const TREE_LOD = 110;
 
@@ -109,7 +113,15 @@ export class RealisticScene extends Scene3D {
   declare protected menDepth: THREE.MeshDepthMaterial;
   declare protected unitMid: THREE.InstancedMesh[];
   declare protected unitTiny: THREE.InstancedMesh[];
-  declare protected corpsesLow: THREE.InstancedMesh;
+  /** The dying (with shadows) and the dead, by detail level and unit type. */
+  declare protected fallMeshes: THREE.InstancedMesh[][];
+  declare protected lieMeshes: THREE.InstancedMesh[][];
+  declare protected dieMat: THREE.MeshStandardMaterial;
+  declare protected dieDepth: THREE.MeshDepthMaterial;
+  /** Frames left in which the meshes of the dying are drawn without anybody in them. */
+  declare protected warm: number;
+  /** Men falling in the last frame. */
+  declare protected falling: number;
   declare protected groundGeo: THREE.BufferGeometry;
   declare protected seeds: Float32Array;
   declare protected mvB: Float32Array;
@@ -180,6 +192,10 @@ export class RealisticScene extends Scene3D {
     // men, horses and buildings share one PBR material (and an animated shadow material)
     this.menMat = menMaterial();
     this.menDepth = menDepthMaterial();
+    this.dieMat = menMaterial(true);
+    this.dieDepth = menDepthMaterial(true);
+    this.falling = 0;
+    this.corpseData = new Float32Array(DEAD_MAX * DEAD).fill(-1);
     const n = this.view.max;
     this.seeds = new Float32Array(n);
     for (let i = 0; i < n; i++) this.seeds[i] = hash01(i + 1);
@@ -285,6 +301,21 @@ export class RealisticScene extends Scene3D {
     return m;
   }
 
+  protected mkDying(geo: THREE.BufferGeometry, count: number, shadow: boolean) {
+    const m = this.mk(geo, count, shadow);
+    for (const name of ['iFall', 'iMove']) {
+      const a = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
+      a.setUsage(THREE.DynamicDrawUsage);
+      geo.setAttribute(name, a);
+    }
+    m.material = this.dieMat;
+    m.customDepthMaterial = this.dieDepth;
+    // one invisible man in the first frames, so shaders and models are ready before the first death
+    m.count = 1;
+    m.instanceMatrix.array.fill(0);
+    return m;
+  }
+
   protected buildStyle() {
     if (!this.ready) return; // first call comes from the base constructor, before our resources exist
     super.buildStyle();
@@ -304,10 +335,17 @@ export class RealisticScene extends Scene3D {
     }
     this.bldMeshes = [];
     for (let bt = 0; bt < BUILDING_TYPE_COUNT; bt++) this.bldMeshes.push(this.mk(buildingGeo(bt), MAX_BLD));
-    this.corpses = this.mk(corpseGeo(), 2500, false);
-    this.corpsesLow = this.mk(corpseGeoLow(), 2500, false);
+    this.fallMeshes = []; this.lieMeshes = [];
+    for (const lod of [0, 1] as const) {
+      this.fallMeshes.push([]); this.lieMeshes.push([]);
+      for (let ty = 0; ty < UNIT_TYPE_COUNT; ty++) {
+        this.fallMeshes[lod].push(this.mkDying(fallGeo(ty, lod), FALL_MAX, true));
+        this.lieMeshes[lod].push(this.mkDying(fallGeo(ty, lod), DEAD_MAX, false));
+      }
+    }
+    this.warm = 3;
     this.builderMesh = this.mk(builderGeo(), 600);
-    this.dyn.add(...this.unitMeshes, ...this.unitMid, ...this.unitLow, ...this.unitTiny, ...this.bldMeshes, this.corpses, this.corpsesLow, this.builderMesh);
+    this.dyn.add(...this.unitMeshes, ...this.unitMid, ...this.unitLow, ...this.unitTiny, ...this.bldMeshes, ...this.fallMeshes.flat(), ...this.lieMeshes.flat(), this.builderMesh);
 
     const t = this.sim.terrain;
     this.waterMat = waterMaterial(this.land, this.data, this.fx.ground, t, this.sunDirNow, this.wx);
@@ -517,7 +555,7 @@ export class RealisticScene extends Scene3D {
     for (const m of this.unitMid) m.visible = pieces;
     for (const m of this.unitLow) m.visible = pieces;
     for (const m of this.unitTiny) m.visible = pieces;
-    this.corpses.visible = this.corpsesLow.visible = this.arrows.visible = this.stones.visible = pieces;
+    this.arrows.visible = this.stones.visible = pieces;
     this.treeMesh.visible = table < 0.5;
     this.wx.uRain.value = this.rainNow * (1 - table);
     if (W > 0.001 && this.frame % 2 === 0) this.updateOcc();
@@ -545,6 +583,8 @@ export class RealisticScene extends Scene3D {
       this.batW[id] = Math.max(1, Math.min(b.width, b.count));
       this.batSh[id] = b.type === UT.Archer && b.melee < 0 && !b.moving && (b.engageBat >= 0 || b.engageBld >= 0) ? 1 : 0;
     }
+
+    this.takeDeaths();
 
     // ---- units: only those in view, in four detail levels by distance
     const counts = [0, 0, 0, 0, 0], midCounts = [0, 0, 0, 0, 0], lowCounts = [0, 0, 0, 0, 0], tinyCounts = [0, 0, 0, 0, 0];
@@ -683,38 +723,7 @@ export class RealisticScene extends Scene3D {
     this.arrows.count = na; this.arrows.instanceMatrix.needsUpdate = true;
     this.stones.count = ns; this.stones.instanceMatrix.needsUpdate = true;
 
-    // ---- corpses: fallen men lie where they fell and sink into the ground over time
-    const cd = this.corpseData, CN = 2500;
-    for (const d of s.deaths) {
-      const o = this.corpseHead * 5;
-      cd[o] = d.x; cd[o + 1] = d.z; cd[o + 2] = Math.random() * 6.28; cd[o + 3] = this.time; cd[o + 4] = d.team;
-      this.corpseHead = (this.corpseHead + 1) % CN;
-    }
-    s.deaths.length = 0;
-    const cms = [this.corpses, this.corpsesLow], cn = [0, 0];
-    const carr = cms.map((m) => m.instanceMatrix.array as Float32Array);
-    const ccol = cms.map((m) => m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute);
-    const cdat = cms.map((m) => m.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute);
-    const cNear = this.renderer.domElement.clientHeight * 0.06, fp = this.frustum.planes;
-    for (let k = 0; k < CN; k++) {
-      const o = k * 5;
-      if (cd[o + 3] < 0) continue;
-      const age = this.time - cd[o + 3];
-      if (age > 40) { cd[o + 3] = -1; continue; }
-      const sink = age > 30 ? (age - 30) / 10 * 0.4 : 0;
-      const x = cd[o], z = cd[o + 1], y = this.heightAt(x, z);
-      let seen = pieces;
-      for (let p = 0; p < 4 && seen; p++) { const pn = fp[p].normal; seen = pn.x * x + pn.y * y + pn.z * z + fp[p].constant > -2; }
-      if (!seen) continue;
-      const l = (x - cp.x) ** 2 + (y - cp.y) ** 2 + (z - cp.z) ** 2 < cNear * cNear ? 0 : 1;
-      const nc = cn[l]++;
-      writeYaw(carr[l], nc, x, y - sink, z, cd[o + 2], 1);
-      const c = this.teamCol[cd[o + 4]];
-      // the fallen: team cloth soiled and darkened toward the mud they lie in
-      ccol[l].setXYZ(nc, c.r * 0.45 + 0.045, c.g * 0.45 + 0.036, c.b * 0.45 + 0.026);
-      cdat[l].setXYZW(nc, hash01(k + 5), 0, 0, 0);
-    }
-    cms.forEach((m, l) => flush(m, cn[l]));
+    this.drawDead(alpha, pieces, flush);
 
     // ---- villages
     if (this.flags) {
@@ -736,6 +745,104 @@ export class RealisticScene extends Scene3D {
 
     this.placeLights(W, table);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * Record the men who died since the last frame: how each goes down and how he stood at that moment.
+   * Per man: x, z, yaw, time of death (-1 = none), team, type, seed, moving, fighting, shooting, kind, direction, strength,
+   * slope x, z and velocity x, z (both in his own frame), y, scale, height scale, selected, no animation.
+   */
+  protected takeDeaths() {
+    const s = this.view, cd = this.corpseData, R = Math.random;
+    let room = FALL_MAX - this.falling;
+    for (const d of s.deaths) {
+      const o = this.corpseHead * DEAD;
+      this.corpseHead = (this.corpseHead + 1) % DEAD_MAX;
+      const seed = this.seeds[d.i], siege = d.type === UT.Siege, sc = siege ? 1 : 0.95 + 0.09 * seed;
+      const c = Math.cos(d.face), n = Math.sin(d.face);
+
+      let kind = Fall.Topple, power = 0, ang = Math.atan2(d.hx, d.hz) + (R() - 0.5) * 1.5;
+      const pick = R();
+      if (d.cause === Cause.Stone) { if (pick < 0.85) { kind = Fall.Flung; power = 0.25 + 0.75 * R(); } }
+      else if (d.cause === Cause.Charge) { if (pick < 0.65) { kind = Fall.Flung; power = 0.55 * R(); } }
+      else if (d.cause === Cause.Arrow) {
+        // arrows do not throw a man: most sink down, some drop where they stand, often forward
+        kind = pick < 0.4 ? Fall.Kneel : pick < 0.7 ? Fall.Buckle : Fall.Topple;
+        power = R() < 0.7 ? 1 : 0; // a hand goes to the wound
+        if (R() < 0.45) ang = d.face + (R() - 0.5) * 1.2;
+      } else {
+        kind = pick < 0.5 ? Fall.Topple : pick < 0.8 ? Fall.Buckle : Fall.Kneel;
+        if (kind !== Fall.Topple && R() < 0.4) ang = d.face + (R() - 0.5);
+      }
+      if (d.type === UT.Cav) {
+        // a rider leaves the saddle to one side, clear of the horse rolling over
+        const rel = Math.atan2(Math.sin(ang - d.face), Math.cos(ang - d.face));
+        ang = d.face + (rel < 0 ? -1 : 1) * Math.min(2, Math.max(0.8, Math.abs(rel)));
+      }
+      const dx = Math.sin(ang), dz = Math.cos(ang);
+
+      // the ground where he will come to lie: the shader follows this slope
+      const y = this.heightAt(d.x, d.z), reach = d.type === UT.Cav ? 1.5 : kind === Fall.Flung ? 1.6 + 2.2 * power : 0.9;
+      const ex = dx * reach + d.vx * 0.27, ez = dz * reach + d.vz * 0.27, el = Math.hypot(ex, ez) || 1, ux = ex / el, uz = ez / el;
+      const y1 = this.heightAt(d.x + ex, d.z + ez), along = (y1 - y) / el, side = (this.heightAt(d.x + ex + uz * 0.8, d.z + ez - ux * 0.8) - y1) / 0.8;
+      const gx = ux * along + uz * side, gz = uz * along - ux * side;
+
+      cd[o] = d.x; cd[o + 1] = d.z; cd[o + 2] = d.face; cd[o + 3] = s.time; cd[o + 4] = d.team; cd[o + 5] = d.type;
+      cd[o + 6] = seed; cd[o + 7] = this.mvB[d.i]; cd[o + 8] = this.ftB[d.i]; cd[o + 9] = this.shB[d.i];
+      cd[o + 10] = kind; cd[o + 11] = ang - d.face; cd[o + 12] = power;
+      cd[o + 13] = gx * c - gz * n; cd[o + 14] = gx * n + gz * c;
+      cd[o + 15] = d.vx * c - d.vz * n; cd[o + 16] = d.vx * n + d.vz * c;
+      cd[o + 17] = y; cd[o + 18] = sc; cd[o + 19] = siege ? 1 : sc * (0.95 + 0.1 * ((seed * 7.31) % 1));
+      cd[o + 20] = this.sim.bats[d.bat]?.selected ? 1 : 0;
+      cd[o + 21] = room-- > 0 ? 0 : 1;
+    }
+    s.deaths.length = 0;
+  }
+
+  /** The dying and the dead: men go down where they were hit, lie there and sink into the ground over time. */
+  protected drawDead(alpha: number, pieces: boolean, flush: (m: THREE.InstancedMesh, n: number) => void) {
+    const sets = [this.fallMeshes, this.lieMeshes];
+    if (this.warm > 0) { this.warm--; return; }
+    const s = this.view, cd = this.corpseData, cp = this.camera.position, pl = this.frustum.planes, H = this.renderer.domElement.clientHeight;
+    const now = s.time - (1 - alpha) * s.step; // deaths follow the battle's clock: they slow down and pause with it
+    const near2 = (H * 0.055) ** 2, far2 = (H * 0.27) ** 2;
+    const cnt = sets.map((ms) => ms.map((m) => m.map(() => 0)));
+    let falling = 0;
+    for (let k = 0; k < DEAD_MAX; k++) {
+      const o = k * DEAD;
+      if (cd[o + 3] < 0) continue;
+      const age = Math.max(0, now - cd[o + 3]);
+      if (age > 40) { cd[o + 3] = -1; continue; }
+      const young = age < FALL_TIME && cd[o + 21] === 0;
+      if (young) falling++;
+      if (!pieces) continue;
+      const x = cd[o], z = cd[o + 1], y = cd[o + 17] - (age > 30 ? (age - 30) / 10 * 0.5 : 0);
+      let seen = true;
+      for (let p = 0; p < 4 && seen; p++) { const pn = pl[p].normal; seen = pn.x * x + pn.y * y + pn.z * z + pl[p].constant > -5; }
+      if (!seen) continue;
+      const dd = (x - cp.x) ** 2 + (y - cp.y) ** 2 + (z - cp.z) ** 2;
+      // far away nobody sees how a man falls: he just lies there
+      const set = young && dd < far2 ? 0 : 1, lod = dd < near2 ? 0 : 1, ty = cd[o + 5], m = sets[set][lod][ty], n = cnt[set][lod][ty];
+      if (n >= m.instanceMatrix.count) continue;
+      cnt[set][lod][ty]++;
+      writeYaw(m.instanceMatrix.array as Float32Array, n, x, y, z, cd[o + 2], cd[o + 18], cd[o + 19]);
+      const at = m.geometry.attributes, col = at.iColor.array as Float32Array, dat = at.iData.array as Float32Array, fal = at.iFall.array as Float32Array, mov = at.iMove.array as Float32Array;
+      // team cloth is soiled and darkened toward the mud he lies in
+      const c = (cd[o + 20] && set === 0 ? this.teamSel : this.teamCol)[cd[o + 4]], mud = set === 0 ? smooth(0.6, FALL_TIME, age) : 1, f = 1 - 0.55 * mud, a = n * 3, b = n * 4;
+      col[a] = c.r * f + 0.045 * mud; col[a + 1] = c.g * f + 0.036 * mud; col[a + 2] = c.b * f + 0.026 * mud;
+      for (let q = 0; q < 4; q++) { dat[b + q] = cd[o + 6 + q]; mov[b + q] = cd[o + 13 + q]; }
+      fal[b] = set === 0 ? age : 99; fal[b + 1] = cd[o + 10]; fal[b + 2] = cd[o + 11]; fal[b + 3] = cd[o + 12];
+    }
+    this.falling = falling;
+    sets.forEach((ms, e) => ms.forEach((l, lod) => l.forEach((m, ty) => {
+      const n = cnt[e][lod][ty];
+      m.visible = n > 0;
+      flush(m, n);
+      if (n) for (const name of ['iFall', 'iMove']) {
+        const a = m.geometry.getAttribute(name) as THREE.InstancedBufferAttribute;
+        a.clearUpdateRanges(); a.addUpdateRange(0, n * 4); a.needsUpdate = true;
+      }
+    })));
   }
 
   /** Sky dome, sun, fitted shadow box, light levels; the war table gets brighter, neutral light and no air. */

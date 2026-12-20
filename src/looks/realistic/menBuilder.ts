@@ -7,13 +7,15 @@ export type V3 = [number, number, number];
 /** Animation channels read by the vertex shader (see material.ts). */
 export enum Limb {
   None = 0, LegL, LegR, ArmL, ArmR, Pole, HorseFL, HorseFR, HorseHL, HorseHR, HorseHead, BowArm, DrawArm, Hammer, Tail, Bow,
+  // only in the models of the dying: shield and sword move with the forearm; a right arm that was holding a pole still
+  Shield, Sword, ArmHold,
 }
 /** Per-soldier variation channels. */
 export enum Var {
   None = 0, Skin, Hair, HelmA, HelmB, NoHelm, Hose, Coat, Leather, Cloth,
 }
-/** Rig: how the whole model moves (0 foot soldier, 1 horse and rider, 2 static, 3 fallen man with loose limbs). */
-export enum Rig { Foot = 0, Horse = 1, Static = 2, Fallen = 3 }
+/** Rig: how the whole model moves (0 foot soldier, 1 horse and rider, 2 static; the dying: 4 man, 5 horse, 6 rider, 7 engine, see menDying.ts). */
+export enum Rig { Foot = 0, Horse = 1, Static = 2, DyingMan = 4, DyingHorse = 5, DyingRider = 6, DyingEngine = 7 }
 
 export interface PartOpts {
   c: number;            // base colour (sRGB hex)
@@ -22,6 +24,8 @@ export interface PartOpts {
   limb?: Limb;
   piv?: [number, number]; // rotation pivot (y, z) for the limb, rotation is about the x axis
   vk?: Var;
+  /** Read for the dying only: 0 upper limb, 1 lower limb (arms: + half the elbow's rest bend), 2 foot; engines: pivot x. */
+  seg?: number;
   uv?: number;          // metres per texture repeat
   pos?: V3; rot?: V3; scl?: V3;
   flat?: boolean;       // recompute flat normals
@@ -29,7 +33,7 @@ export interface PartOpts {
 
 /**
  * Builds a merged model out of primitives. Every vertex carries colour, box-projected UVs (metres),
- * aPart = (material layer, variation channel, team mask, 0) and aAnim = (limb, pivot y, pivot z, rig).
+ * aPart = (material layer, variation channel, team mask, limb segment) and aAnim = (limb, pivot y, pivot z, rig).
  */
 export class PartBuilder {
   private parts: THREE.BufferGeometry[] = [];
@@ -60,7 +64,7 @@ export class PartBuilder {
       let u: number, v: number;
       if (ax >= ay && ax >= az) { u = z; v = y; } else if (ay >= az) { u = x; v = z; } else { u = x; v = y; }
       uv[i * 2] = u * k; uv[i * 2 + 1] = v * k;
-      part[i * 4] = o.m ?? L.Flat; part[i * 4 + 1] = o.vk ?? Var.None; part[i * 4 + 2] = o.team ?? 0;
+      part[i * 4] = o.m ?? L.Flat; part[i * 4 + 1] = o.vk ?? Var.None; part[i * 4 + 2] = o.team ?? 0; part[i * 4 + 3] = o.seg ?? 0;
       anim[i * 4] = o.limb ?? Limb.None; anim[i * 4 + 1] = piv[0]; anim[i * 4 + 2] = piv[1]; anim[i * 4 + 3] = this.rig;
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));

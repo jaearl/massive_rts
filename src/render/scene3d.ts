@@ -61,6 +61,8 @@ export class Scene3D {
   protected builderMesh!: THREE.InstancedMesh;
   protected corpseData: Float32Array; // x, z, yaw, time, team
   protected corpseHead = 0;
+  /** Plain look: men toppling over before they become a corpse. */
+  private toppling: { x: number; y: number; z: number; yaw: number; t: number; team: number; type: number }[] = [];
   protected flags: THREE.InstancedMesh | null = null;
   protected rings: THREE.Mesh[] = [];
   protected teamCol = TEAM_COLORS.map(lin);
@@ -420,6 +422,29 @@ export class Scene3D {
         col[o] = c.r; col[o + 1] = c.g; col[o + 2] = c.b;
       }
     }
+    // the dying go over stiffly, then lie as corpses (s.time: the battle's own clock)
+    const now = s.time - (1 - alpha) * s.step, cdT = this.corpseData;
+    for (const d of s.deaths) {
+      const yaw = Math.atan2(d.hx, d.hz) + (Math.random() - 0.5), o = this.corpseHead * 5, y = this.heightAt(d.x, d.z);
+      const fall = pieces && this.toppling.length < 600 ? 0.5 : 0;
+      if (fall) this.toppling.push({ x: d.x, y, z: d.z, yaw, t: s.time, team: d.team, type: d.type });
+      cdT[o] = d.x + Math.sin(yaw) * 0.6; cdT[o + 1] = d.z + Math.cos(yaw) * 0.6; cdT[o + 2] = yaw; cdT[o + 3] = s.time + fall; cdT[o + 4] = d.team;
+      this.corpseHead = (this.corpseHead + 1) % 2500;
+    }
+    s.deaths.length = 0;
+    if (this.toppling.length) {
+      this.toppling = this.toppling.filter((f) => now - f.t < 0.5 && now - f.t > -1);
+      if (pieces) for (const f of this.toppling) {
+        const m = this.unitMeshes[f.type], k = counts[f.type];
+        if (k >= m.instanceMatrix.count) continue;
+        counts[f.type]++;
+        const u = Math.max(0, now - f.t) / 0.5, q = this.tmpQ.setFromAxisAngle(this.tmpV.set(Math.cos(f.yaw), 0, -Math.sin(f.yaw)), 1.5 * u * u);
+        this.tmpM.makeRotationFromQuaternion(q).setPosition(f.x, f.y, f.z);
+        m.setMatrixAt(k, this.tmpM);
+        const c = this.teamCol[f.team];
+        (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, c.r, c.g, c.b);
+      }
+    }
     const flush = (m: THREE.InstancedMesh, n: number) => {
       m.count = n;
       if (!n) return;
@@ -500,19 +525,14 @@ export class Scene3D {
 
     // ---- corpses: fallen soldiers fade into the ground over time ----
     const cd = this.corpseData, CN = 2500;
-    for (const d of s.deaths) {
-      const o = this.corpseHead * 5;
-      cd[o] = d.x; cd[o + 1] = d.z; cd[o + 2] = Math.random() * 6.28; cd[o + 3] = this.time; cd[o + 4] = d.team;
-      this.corpseHead = (this.corpseHead + 1) % CN;
-    }
-    s.deaths.length = 0;
     let nc = 0;
     const carr = this.corpses.instanceMatrix.array as Float32Array;
     const ccol = this.corpses.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute;
     for (let k = 0; k < CN; k++) {
       const o = k * 5;
       if (cd[o + 3] < 0) continue;
-      const age = this.time - cd[o + 3];
+      const age = now - cd[o + 3];
+      if (age < 0) continue; // still falling
       if (age > 40) { cd[o + 3] = -1; continue; }
       const sink = age > 30 ? (age - 30) / 10 * 0.3 : 0;
       writeYaw(carr, nc, cd[o], this.heightAt(cd[o], cd[o + 1]) + 0.04 - sink, cd[o + 1], cd[o + 2], 1);

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DYING, FALL_TIME } from './menDying';
 import { LAYERS, SURFACE, materialAtlas } from './menTextures';
 
 /** Linear-space vec3 literal from an sRGB hex. */
@@ -36,22 +37,17 @@ float hashS(float s, float k) { return fract(sin(s * 91.7 + k * 13.1) * 43758.54
 void animate(inout vec3 p, inout vec3 n) {
   float seed = iData.x, mv = iData.y, ft = iData.z, sh = iData.w;
   int limb = int(aAnim.x + 0.5); int rig = int(aAnim.w + 0.5); int vk = int(aPart.y + 0.5);
+  #ifdef DYING
+  // the models of the dying have extra joints: map them back to the living rigs
+  rig = rig == 4 ? 0 : 1;
+  if (limb == 16) limb = 3; else if (limb == 17) limb = 4;
+  if (int(aAnim.w + 0.5) == 6 && limb != 5) limb = 0;
+  #endif
   vec2 piv = aAnim.yz;
   // helmet choice: A / B / bare-headed (cap, hood or coif)
   float hh = hashS(seed, 3.0);
   if ((vk == 3 && hh >= 0.45) || (vk == 4 && (hh < 0.45 || hh >= 0.8)) || (vk == 5 && hh < 0.8)) { p = vec3(0.0, 1.5, 0.0); return; }
   if (rig == 2) return;
-  if (rig == 3) {
-    // the fallen: every man's limbs are flung differently (turned about the vertical at shoulder or hip)
-    if (limb > 0) {
-      float a = (hashS(seed, 20.0 + float(limb)) - 0.5) * (limb < 3 ? 0.8 : 1.9);
-      float c = cos(a), s = sin(a);
-      vec2 q = p.xz - aAnim.yz;
-      p.xz = vec2(q.x * c + q.y * s, -q.x * s + q.y * c) + aAnim.yz;
-      n.xz = vec2(n.x * c + n.z * s, -n.x * s + n.z * c);
-    }
-    return;
-  }
   float ph = uTime * 6.2 + seed * 40.0;           // stride
   float sw = sin(ph);
   float fph = uTime * (4.0 + 1.5 * hashS(seed, 5.0)) + seed * 73.0; // weapon cycle, everyone a bit out of step
@@ -126,12 +122,18 @@ const VARY = /* glsl */`
     c = mix(c, t, tm);
   }
   // cheap ambient occlusion: darker toward the feet and under the horse
-  float ao = aAnim.w > 1.5 ? 0.72 + 0.28 * smoothstep(0.0, 1.6, position.y) : 0.55 + 0.45 * smoothstep(0.05, 1.0, position.y);
+  #ifdef DYING
+  float high = mix(position.y, animPos.y, gLie);
+  float ao = mix(aAnim.w > 6.5 ? 1.0 : 0.55 + 0.45 * smoothstep(0.05, 1.0, high), 0.72 + 0.28 * smoothstep(0.0, 1.6, high), aAnim.w > 6.5 ? 1.0 : gLie);
+  #else
+  float high = position.y;
+  float ao = aAnim.w > 1.5 ? 0.72 + 0.28 * smoothstep(0.0, 1.6, high) : 0.55 + 0.45 * smoothstep(0.05, 1.0, high);
+  #endif
   #ifdef USE_INSTANCING
   if (uWx > 0.0) {
     vec3 ip = vec3(instanceMatrix[3]);
     float occ = texture(uOcc, (ip.xz + uHalf) / (2.0 * uHalf)).r;
-    ao *= 1.0 - 0.38 * uWx * smoothstep(0.2, 1.0, occ) * (1.0 - smoothstep(0.4, 2.6, position.y));
+    ao *= 1.0 - 0.38 * uWx * smoothstep(0.2, 1.0, occ) * (1.0 - smoothstep(0.4, 2.6, high));
   }
   #endif
   vColor.rgb = c * ao;
@@ -156,8 +158,10 @@ vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float faceDirection) {
 }
 `;
 
-/** The single physically-based material every soldier, horse and building uses. */
-export function menMaterial() {
+const PRE = (dying: boolean) => (dying ? '#define DYING\n' + ANIM + DYING : ANIM);
+
+/** The single physically-based material every soldier, horse and building uses (and a variant for the dying and the dead). */
+export function menMaterial(dying = false) {
   shared.uAtlas.value = materialAtlas();
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0 });
   // ambient and reflections come from the scene's sky environment (see atmosphere.ts)
@@ -165,10 +169,11 @@ export function menMaterial() {
     sh.uniforms.uTime = shared.uTime;
     sh.uniforms.uAtlas = shared.uAtlas;
     sh.uniforms.uOcc = shared.uOcc; sh.uniforms.uHalf = shared.uHalf; sh.uniforms.uWx = shared.uWx;
-    sh.vertexShader = ANIM + 'attribute vec3 iColor;\nvarying vec3 vTex;\nvarying float vTeam;\n' + sh.vertexShader
-      .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(normal);\nvec3 animPos = vec3(position);\nanimate(animPos, objectNormal);')
-      .replace('#include <begin_vertex>', 'vec3 transformed = animPos;')
-      .replace('#include <color_vertex>', '#include <color_vertex>\n' + VARY + '\nvTex = vec3(uv, aPart.x);');
+    sh.vertexShader = PRE(dying) + 'attribute vec3 iColor;\nvarying vec3 vTex;\nvarying float vTeam;\n' + sh.vertexShader
+      .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(normal);\nvec3 animPos = vec3(position);\n' + (dying ? 'die' : 'animate') + '(animPos, objectNormal);')
+      // the dying are shaded by where they lie, so their colours come after the pose
+      .replace('#include <begin_vertex>', 'vec3 transformed = animPos;' + (dying ? '\n' + VARY : ''))
+      .replace('#include <color_vertex>', '#include <color_vertex>\n' + (dying ? '' : VARY) + '\nvTex = vec3(uv, aPart.x);');
     sh.fragmentShader = FRAG_HEAD + sh.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
   int layer = int(vTex.z + 0.5);
@@ -181,19 +186,22 @@ export function menMaterial() {
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
   if (BUMP[layer] > 0.0) normal = bumpN(-vViewPosition, normal, vec2(dFdx(tx.a), dFdy(tx.a)) * BUMP[layer] * 0.02, faceDirection);`);
   };
-  m.customProgramCacheKey = () => 'realistic-men';
+  m.customProgramCacheKey = () => (dying ? 'realistic-men-dying' : 'realistic-men');
   return m;
 }
 
 /** Shadow-pass material that animates exactly like the main one (so pikes cast moving shadows). */
-export function menDepthMaterial() {
+export function menDepthMaterial(dying = false) {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = shared.uTime;
     sh.uniforms.uOcc = shared.uOcc; sh.uniforms.uHalf = shared.uHalf; sh.uniforms.uWx = shared.uWx;
-    sh.vertexShader = ANIM + sh.vertexShader
-      .replace('#include <begin_vertex>', 'vec3 transformed = vec3(position);\n{ vec3 nn = vec3(0.0, 1.0, 0.0); animate(transformed, nn); }');
+    sh.vertexShader = PRE(dying) + sh.vertexShader
+      .replace('#include <begin_vertex>', 'vec3 transformed = vec3(position);\n{ vec3 nn = vec3(0.0, 1.0, 0.0); ' + (dying
+        // the shadow of a man at rest shrinks into the ground before the shadowless lying meshes take over
+        ? `die(transformed, nn); float g = dot(iMove.xy, transformed.xz); transformed.y = mix(transformed.y, g - 0.02, smoothstep(${(FALL_TIME - 0.8).toFixed(2)}, ${(FALL_TIME - 0.05).toFixed(2)}, iFall.x));`
+        : 'animate(transformed, nn);') + ' }');
   };
-  m.customProgramCacheKey = () => 'realistic-men-depth';
+  m.customProgramCacheKey = () => (dying ? 'realistic-men-dying-depth' : 'realistic-men-depth');
   return m;
 }

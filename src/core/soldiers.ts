@@ -1,15 +1,25 @@
 // Client-side soldiers. Purely visual: every player's machine places, animates and removes individual
 // soldiers to match the authoritative battalion state (count, anchor, facing, width, melee contact)
 // and the events from the sim. Nothing here feeds back into the simulation, so none of it is networked.
-import { HALF, TICK, UNIT_STATS } from './config';
+import { HALF, TICK, UNIT_STATS, UT } from './config';
 import { SpatialGrid } from './grid';
 import type { Battalion, Sim, SimEvent } from './sim';
 
-export interface DeathEvent { x: number; z: number; team: number; type: number; }
+/** What killed a man: a blow in melee, an arrow, a catapult stone, or being ridden down by charging cavalry. */
+export enum Cause { Blow = 0, Arrow, Stone, Charge }
+
+export interface DeathEvent {
+  x: number; z: number; team: number; type: number;
+  /** His slot in the soldier arrays (may be reused soon), battalion, facing and velocity. */
+  i: number; bat: number; face: number; vx: number; vz: number;
+  cause: Cause;
+  /** Unit vector: the way the blow pushed him. */
+  hx: number; hz: number;
+}
 
 const MAXP = 6000;
 
-interface Vis { ax: number; az: number; ang: number; crowded: boolean; settled: boolean; n: number; width: number; }
+interface Vis { ax: number; az: number; ang: number; crowded: boolean; settled: boolean; n: number; width: number; /** Seconds in melee so far. */ contact: number; }
 
 const PI2 = Math.PI * 2;
 function wrap(a: number) { return a > Math.PI ? a - PI2 : a < -Math.PI ? a + PI2 : a; }
@@ -59,7 +69,11 @@ export class Soldiers {
   private lists = new Map<number, number[]>();
   private shape = new Map<number, { dx: number; dz: number; width: number }>();
   private grid: SpatialGrid;
-  private time = 0;
+  /** Seconds of battle shown so far, and the length of the last update: `time - (1 - alpha) * step` is the moment on screen. */
+  time = 0;
+  step = TICK;
+  /** Missiles on their way to a battalion: where from, and when stones land (to tell who dies of what). */
+  private shots = new Map<number, { x: number; z: number; sx: number; sz: number; stones: number[] }>();
   private rnd = Math.random;
   deaths: DeathEvent[] = [];
   /** Where catapult stones landed since the renderer last looked (cosmetic). */
@@ -91,7 +105,7 @@ export class Soldiers {
   /** Show a battalion's soldiers at their slots, already in step, so nobody sees them appear. */
   private place(b: Battalion) {
     const ang = Math.atan2(b.dx, b.dz);
-    this.vis.set(b.id, { ax: b.ax, az: b.az, ang, crowded: false, settled: false, n: 0, width: 0 });
+    this.vis.set(b.id, { ax: b.ax, az: b.az, ang, crowded: false, settled: false, n: 0, width: 0, contact: 0 });
     this.shape.set(b.id, { dx: b.dx, dz: b.dz, width: b.width });
     const n = b.count, w = Math.max(1, Math.min(b.width, n)), rows = Math.ceil(n / w), sp = b.spacing;
     const d = Math.hypot(b.tx - b.ax, b.tz - b.az), mods = this.sim.teams[b.team].mods;
@@ -139,23 +153,75 @@ export class Soldiers {
     this.count++;
   }
 
-  private removeAt(list: number[], k: number, corpse: boolean) {
+  private removeAt(list: number[], k: number, corpse: boolean, cause = Cause.Blow, hx = 0, hz = 0) {
     const i = list[k];
     const last = list.pop()!;
     if (last !== i) { list[k] = last; this.slot[last] = k; } // a soldier from the back steps into the gap
     this.alive[i] = 0;
     this.free.push(i);
     this.count--;
-    if (corpse && this.deaths.length < 800) this.deaths.push({ x: this.x[i], z: this.z[i], team: this.team[i], type: this.type[i] });
+    if (corpse && this.deaths.length < 800) {
+      if (!hx && !hz) { hx = -Math.sin(this.face[i]); hz = -Math.cos(this.face[i]); }
+      this.deaths.push({ x: this.x[i], z: this.z[i], team: this.team[i], type: this.type[i], i, bat: this.bat[i], face: this.face[i], vx: this.vx[i], vz: this.vz[i], cause, hx, hz });
+    }
   }
 
   private kill(b: Battalion | undefined, list: number[], n: number, melee: boolean) {
     const files = b ? b.files : 10;
+    // what did it, and from which side
+    let cause = Cause.Blow, hx = 0, hz = 0, stone = -1;
+    if (melee) {
+      const e = b && b.melee >= 0 ? this.sim.bats[b.melee] : undefined;
+      if (b && e) {
+        const d = Math.hypot(b.cx - e.cx, b.cz - e.cz) || 1;
+        hx = (b.cx - e.cx) / d; hz = (b.cz - e.cz) / d;
+        if (e.type === UT.Cav && (this.vis.get(e.id)?.contact ?? 1) < 0.15) cause = Cause.Charge;
+      }
+    } else if (list.length) {
+      const s = this.shots.get(this.bat[list[0]]), tol = this.step * 1.5 + 0.02;
+      cause = Cause.Arrow;
+      if (s) {
+        const hit = s.stones.findIndex((t) => Math.abs(t - this.time) < tol);
+        if (hit >= 0) { cause = Cause.Stone; s.stones.splice(hit, 1); stone = this.landing(list); }
+        const x0 = this.x[list[0]] - (hit >= 0 ? s.sx : s.x), z0 = this.z[list[0]] - (hit >= 0 ? s.sz : s.z), d = Math.hypot(x0, z0) || 1;
+        hx = x0 / d; hz = z0 / d;
+      }
+    }
     for (let k = 0; k < n && list.length; k++) {
       // melee losses come from the fighting ranks, missile losses from anywhere
       const span = melee ? Math.min(list.length, files * 2) : list.length;
-      this.removeAt(list, (this.rnd() * span) | 0, true);
+      let at = (this.rnd() * span) | 0;
+      if (stone >= 0) {
+        // men standing where the stone comes down are thrown away from it
+        let best = Infinity;
+        for (let q = 0; q < 24; q++) {
+          const c = (this.rnd() * span) | 0, i = list[c], dx = this.x[i] - this.pEx[stone], dz = this.z[i] - this.pEz[stone], dd = dx * dx + dz * dz;
+          if (dd < best) { best = dd; at = c; const d = Math.sqrt(dd) + 0.01; if (d < 8) { hx = dx / d; hz = dz / d; } }
+        }
+      }
+      this.removeAt(list, at, true, cause, hx, hz);
     }
+  }
+
+  /** The catapult stone that is coming down on these men right now, or -1. */
+  private landing(list: number[]) {
+    const i = list[(list.length / 2) | 0];
+    let best = -1, bt = 0.5;
+    for (let p = 0; p < this.pHi; p++) {
+      if (!this.pAlive[p] || this.pKind[p] !== 1 || Math.hypot(this.pEx[p] - this.x[i], this.pEz[p] - this.z[i]) > 40) continue;
+      const left = Math.abs(this.pDur[p] - this.pT[p]);
+      if (left < bt) { bt = left; best = p; }
+    }
+    return best;
+  }
+
+  private aim(from: number, to: number, stone: boolean, t: number) {
+    const a = from <= -2 ? this.sim.buildings[-from - 2] : this.sim.bats[from];
+    if (!a || to < 0) return;
+    const x = 'cx' in a ? a.cx : a.x, z = 'cz' in a ? a.cz : a.z;
+    let s = this.shots.get(to);
+    if (!s) { s = { x, z, sx: x, sz: z, stones: [] }; this.shots.set(to, s); }
+    if (stone) { s.sx = x; s.sz = z; s.stones.push(this.time + t); if (s.stones.length > 8) s.stones.shift(); } else { s.x = x; s.z = z; }
   }
 
   // ------------------------------------------------------------------ events from the sim
@@ -170,6 +236,7 @@ export class Soldiers {
         const list = this.lists.get(e.bat);
         if (list) this.kill(sim.bats[e.bat], list, e.n, e.melee);
       } else if (e.k === 'volley') {
+        this.aim(e.from, e.to, e.stone, e.t);
         if (!this.shown || this.placed.has(e.from) || this.placed.has(e.to)) this.volley(e.from, e.to, e.n, e.stone, e.t);
       } else if (e.k === 'merge') {
         // move the soldiers over to the other battalion's list (no corpses)
@@ -185,6 +252,7 @@ export class Soldiers {
           if (v) v.settled = false;
         }
       } else if (e.k === 'gone') {
+        this.shots.delete(e.bat);
         const list = this.lists.get(e.bat);
         if (list) { while (list.length) this.removeAt(list, list.length - 1, true); this.lists.delete(e.bat); }
       }
@@ -232,7 +300,7 @@ export class Soldiers {
   // ------------------------------------------------------------------ per-tick update
 
   update(dt = TICK) {
-    this.time += dt;
+    this.time += dt; this.step = dt;
     const sim = this.sim;
     if (this.shown) {
       for (const b of sim.batList) {
@@ -272,7 +340,7 @@ export class Soldiers {
       if (!list || !list.length) continue;
       const want = Math.atan2(b.dx, b.dz);
       let v = this.vis.get(b.id);
-      if (!v) { v = { ax: b.ax, az: b.az, ang: want, crowded: false, settled: false, n: 0, width: 0 }; this.vis.set(b.id, v); }
+      if (!v) { v = { ax: b.ax, az: b.az, ang: want, crowded: false, settled: false, n: 0, width: 0, contact: 0 }; this.vis.set(b.id, v); }
       const oax = v.ax, oaz = v.az, oang = v.ang;
       if (Math.abs(b.ax - v.ax) + Math.abs(b.az - v.az) > 40) { v.ax = b.ax; v.az = b.az; }
       v.ax += (b.ax - v.ax) * kPos;
@@ -284,6 +352,7 @@ export class Soldiers {
       const still = Math.abs(v.ax - oax) + Math.abs(v.az - oaz) < 0.002 && Math.abs(v.ang - oang) < 0.0005 && v.n === list.length && v.width === b.width && b.melee < 0;
       if (!still) v.settled = false;
       v.n = list.length; v.width = b.width;
+      v.contact = b.melee >= 0 ? v.contact + dt : 0;
       v.crowded = false;
       this.maybeReform(b, list, v.ang);
       const fdx = Math.sin(v.ang), fdz = Math.cos(v.ang);
