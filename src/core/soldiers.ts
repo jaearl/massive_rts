@@ -385,7 +385,9 @@ export class Soldiers {
         if (heaps) for (const i of list) { this.lift[i] += (heaps.height(X[i], Z[i]) * 0.9 - this.lift[i]) * kLift; this.lean[i] *= 1 - kLift; }
         continue;
       }
-      let maxErr = 0, maxV = 0;
+      let maxErr = 0, maxV = 0, maxTurn = 0;
+      // on the way somewhere men look where they walk; they turn to the front again as they arrive
+      const going = b.melee < 0 && Math.hypot(b.tx - v.ax, b.tz - v.az) > 2;
       const forest = 1 - ter.forestAt(v.ax, v.az) * 0.45;
       const st = UNIT_STATS[b.type];
       const n = list.length;
@@ -454,12 +456,13 @@ export class Soldiers {
         const speed = Math.sqrt(VX[i] * VX[i] + VZ[i] * VZ[i]);
         if (speed > maxV) maxV = speed;
         if (speed > spd * 0.35) this.moving[i] = 1; else if (speed < spd * 0.15) this.moving[i] = 0;
-        if (speed > spd * 0.5 && dist > 1.5) { fx = VX[i]; fz = VZ[i]; }
+        if (going ? speed > spd * 0.3 : speed > spd * 0.5 && dist > 1.5) { fx = VX[i]; fz = VZ[i]; }
         const da = wrap(Math.atan2(fx, fz) - this.face[i]);
         if (da > 0.002 || da < -0.002) this.face[i] = wrap(this.face[i] + da * kFace);
+        if (da > maxTurn) maxTurn = da; else if (-da > maxTurn) maxTurn = -da;
       }
       // everyone in place and at rest: skip this formation until its frame moves again
-      if (!e && !target && maxErr < 0.06 && maxV < 0.05) v.settled = true;
+      if (!e && !target && maxErr < 0.06 && maxV < 0.05 && maxTurn < 0.03) v.settled = true;
     }
     this.separate(frames);
   }
