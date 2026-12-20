@@ -126,7 +126,7 @@ export class Captain {
         if (Math.hypot(f.cx - m.cx, f.cz - m.cz) < 130) { this.moved.set(m.id, t); w.orderMove(m, f.cx, f.cz, f.cx - m.cx, f.cz - m.cz, undefined, true); }
       } else if (m.type === UT.Archer && m.engageBat < 0 && ready(m, 14)) {
         const f = foes.filter((q) => !q.inside).sort((p, q) => Math.hypot(p.cx - m.cx, p.cz - m.cz) - Math.hypot(q.cx - m.cx, q.cz - m.cz))[0];
-        if (!f || Math.hypot(f.cx - r.x, f.cz - r.z) > r.r + 55) continue;
+        if (!f || r.rim(f.cx, f.cz) > 55) continue;
         const a = r.angle(f.cx, f.cz);
         if (arc(a, m) > 24 && !mine.some((q) => q !== m && q.aloft && q.type === UT.Archer && Math.abs(wrapAngle(q.post - a)) * r.r < 26)) { this.moved.set(m.id, t); w.orderPost(m, a); }
       }

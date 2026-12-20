@@ -9,7 +9,7 @@ import {
 import { BASE_SITES, EXPANSION_SITES, Terrain, VILLAGE_SITES, rng } from './terrain';
 
 import { Dock, Gear, crater, escalade, hitObstacle, narrow, orderPost, overTheTop, pelt, razing, stepFires, stepRing, stepWall, wallFoe } from './siege';
-import { WALL_PARTS, WallRing } from './walls';
+import { Outline, WALL_PARTS, WallRing } from './walls';
 
 export type Stance = 'aggressive' | 'hold' | 'skirmish';
 export type Mode = 'idle' | 'move' | 'attack';
@@ -719,8 +719,8 @@ export class Sim {
   }
 
   /** Put finished town walls around (x, z), main gate towards (fx, fz). */
-  raiseWalls(team: number, x: number, z: number, r: number, fx: number, fz: number) {
-    const ring = this.ring = new WallRing(team, x, z, r, fx, fz);
+  raiseWalls(team: number, x: number, z: number, line: Outline, fx: number, fz: number) {
+    const ring = this.ring = new WallRing(team, x, z, line, fx, fz), r = ring.r;
     for (let k = 0; k < WALL_PARTS; k++) {
       const a = ring.angleOf(k), p = ring.point(a, r), q = ring.point(a, r + 1);
       const b = new Building(this.buildings.length, team, WallRing.isGate(k) ? BT.Gate : BT.Wall, p.x, p.z, -1, 1);

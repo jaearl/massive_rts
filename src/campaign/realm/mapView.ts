@@ -1,4 +1,5 @@
 // The campaign map: a wargame table. Harrowmere as a sculpted, flocked board with model towns and painted miniatures on round bases.
+import { outline } from './streets';
 import { CHURCH, WORKS } from './town';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -181,14 +182,26 @@ function flagGeometry() {
 /** Town models: a town gets its ring of walls once it has grown. */
 /** Pieces a town on the map is put together from: keep, wall piece (a tower and the stretch to the next), house, church. */
 const KEEP = 0, WALL = 1, HOUSE = 2, CHURCH_M = 3, BASE = 4;
-const WALL_N = 10, MAP_HOUSES = 60;
+const WALL_N = 11, MAP_HOUSES = 60;
+/** Length of the little stretch of wall as modelled. */
+const WALL_LEN = 14.8 * Math.sin(Math.PI / WALL_N);
+/** Every town's own wall line, at the size of its model: corners, and how far out the wall is by direction. */
+const mapLines = new Map<number, { v: [number, number][]; far(a: number): number }>();
+function mapLine(id: number) {
+  let m = mapLines.get(id);
+  if (!m) {
+    const o = outline(id), k = 1.06 / Math.max(...o.v.map(([l, f]) => Math.hypot(l, f))), by = Array.from({ length: 48 }, (_, i) => { const a = (i / 48) * Math.PI * 2; let d = 60; while (o.rim(Math.sin(a) * d, Math.cos(a) * d) < 0) d += 3; return d * k; });
+    mapLines.set(id, m = { v: Array.from({ length: WALL_N }, (_, i) => { const p = o.v[i * 4]; return [p[0] * k, p[1] * k]; }), far: (a) => by[((Math.round((a / (Math.PI * 2)) * 48) % 48) + 48) % 48] });
+  }
+  return m;
+}
 function townParts() {
   const stone = 0xb9ad94, dark = 0x8d8371, plaster = 0xd8c9a4, M = () => new ModelBuilder('lowpoly');
   const keep = M().box(3.6, 4.6, 3.6, stone, false, [0, 2.3, 0]);
   for (const [x, z] of [[-1.8, -1.8], [1.8, -1.8], [-1.8, 1.8], [1.8, 1.8]]) keep.cyl(0.62, 0.7, 6, 7, stone, false, [x, 3, z]).cone(0.9, 1.8, 7, 0xffffff, true, [x, 6.9, z]);
   keep.cone(2.4, 2.4, 4, 0xffffff, true, [0, 5.8, 0], [0, Math.PI / 4, 0]);
   // one tenth of a ring of radius 1 (stretched to the town's size when placed)
-  const L = 2 * Math.sin(Math.PI / WALL_N);
+  const L = WALL_LEN / 7.4;
   const wall = M().cyl(0.8, 0.9, 3.4, 7, stone, false, [0, 1.7, 0]).cone(1.1, 1.5, 7, 0xffffff, true, [0, 4.1, 0]).box(L * 7.4, 2, 0.6, dark, false, [L * 3.7, 1, 0]);
   const house = M().box(1.3, 0.9, 1, plaster, false, [0, 0.45, 0]).box(1.5, 0.78, 0.78, 0xffffff, true, [0, 0.95, 0], [Math.PI / 4, 0, 0]);
   const church = M().box(2.1, 1.3, 1.1, stone, false, [0.3, 0.65, 0]).box(2.2, 0.85, 0.85, 0x6b4a36, false, [0.3, 1.35, 0], [Math.PI / 4, 0, 0]).box(0.9, 2.7, 0.9, stone, false, [-1.1, 1.35, 0]).cone(0.75, 1.9, 4, 0x5d4a40, false, [-1.1, 3.6, 0], [0, Math.PI / 4, 0]);
@@ -485,21 +498,22 @@ export class MapView {
       bm.setMatrixAt(bm.count, this.m4.compose(this.v.set(t.x, y - 0.9 * s, t.z), this.q.identity(), this.s.set(R * 1.2 * s, s, R * 1.2 * s)));
       (bm.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(bm.count++, this.c.r, this.c.g, this.c.b);
       const ks = t.castle ? (cap ? 1 : 0.66) : 0.2, cw = WORKS.findIndex((q) => q.type === CHURCH), church = Math.max(0, Math.min(1, t.works - cw));
+      const line = mapLine(t.id);
       // a castle stands at the edge; the church is the middle of the place
-      const ca = 2.3, cd = R * 0.6;
+      const ca = 2.3, cd = R * line.far(2.3) - (cap ? 3.6 : 2.7);
       if (t.castle) put(KEEP, Math.sin(ca) * cd, Math.cos(ca) * cd, ca, ks, ks);
       if (church > 0 || !t.castle) put(CHURCH_M, 0, 0, 0.5, 0.8 + 0.3 * church, 0.65 + 0.5 * church);
       // a house on the map for every five or so in the town; the newest is still going up
       const n = Math.min(MAP_HOUSES, 2 + t.homes / (cap ? 5.4 : 5)), full = cap ? 58 : 34;
       for (let k = 0; k < n; k++) {
-        const a = k * 2.39996 + i, d = 2.1 + (R - 3.8) * Math.sqrt(k / full), up = Math.min(1, n - k);
+        const a = k * 2.39996 + i, d = 2.1 + (R * line.far(a) - 3.6) * Math.sqrt(k / full), up = Math.min(1, n - k);
         if (t.castle && Math.hypot(Math.sin(a) * d - Math.sin(ca) * cd, Math.cos(a) * d - Math.cos(ca) * cd) < 3.2 * ks + 0.5) continue;
         put(HOUSE, Math.sin(a) * d, Math.cos(a) * d, (k * 1.7) % 3.1, 0.86, 0.86 * up, k % 3 === i % 3 ? 0x9c7a4a : 0x8a5a3c);
       }
       for (let k = 0; k < t.wall * WALL_N - 0.01; k++) {
-        const a = (k / WALL_N) * Math.PI * 2 + 0.3, a1 = a + (Math.PI * 2) / WALL_N, q = R / 7.4;
         // the stretch runs from this tower towards the next one
-        put(WALL, Math.cos(a) * R, Math.sin(a) * R, Math.atan2(-(Math.sin(a1) - Math.sin(a)), Math.cos(a1) - Math.cos(a)), q, q * Math.min(1, t.wall * WALL_N - k));
+        const [x0, z0] = line.v[k], [x1, z1] = line.v[(k + 1) % WALL_N], dx = (x1 - x0) * R, dz = (z1 - z0) * R, q = R / 7.4;
+        put(WALL, x0 * R, z0 * R, Math.atan2(-dz, dx), Math.hypot(dx, dz) / WALL_LEN, q * Math.min(1, t.wall * WALL_N - k));
       }
       flag(t.x, y + (cap ? 5.6 : 4.4) * s, t.z, s * 0.75, t.owner, i);
     });

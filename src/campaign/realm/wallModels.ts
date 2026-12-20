@@ -3,11 +3,8 @@
 import { L } from '../../looks/realistic/menTextures';
 import { PartBuilder, PartOpts, Rig, V3 } from '../../looks/realistic/menBuilder';
 import { rng } from '../../core/terrain';
-import { WALL_PARTS } from '../../core/walls';
-import { WALL_R } from './streets';
+import { PIECE } from './streets';
 
-/** Length of one piece along the wall. */
-export const PIECE = 2 * WALL_R * Math.tan(Math.PI / WALL_PARTS);
 const STONE = 0xa39a88, DARK = 0x857c6c, OAK = 0x5b4128;
 const stone = (c: number, pos: V3, rot?: V3): PartOpts => ({ c, m: L.Ashlar, uv: 2.2, pos, rot });
 

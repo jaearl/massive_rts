@@ -183,7 +183,7 @@ export class Soldiers {
       const r = this.sim.ring;
       if (r && this.rise[i] > 0.15 && this.lift[i] > 1) {
         // off the wall, to one side or the other
-        const a = r.angle(x, z), q = r.point(a, r.poly(a) + (this.viaK[i] !== STAIRS && this.rise[i] < 1 || this.rnd() < 0.6 ? 2.6 + this.rnd() * 1.8 : -2.4 - this.rnd() * 1.6));
+        const a = r.angle(x, z), q = r.point(a, r.r + (this.viaK[i] !== STAIRS && this.rise[i] < 1 || this.rnd() < 0.6 ? 2.6 + this.rnd() * 1.8 : -2.4 - this.rnd() * 1.6));
         h = this.lift[i]; x = q.x; z = q.z;
       }
       this.deaths.push({ x, z, h, ox: this.x[i] - x, oz: this.z[i] - z, team: this.team[i], type: this.type[i], i, bat: this.bat[i], face: this.face[i], vx: this.vx[i], vz: this.vz[i], cause, hx, hz });
@@ -424,7 +424,7 @@ export class Soldiers {
       const mods = sim.teams[b.team].mods;
       const spd = st.speed * mods.speed * mods.speedT[b.type] * b.pace * (b.run || b.broken ? RUN.speed : 1);
       // near town walls every man has to find the opening for himself
-      const ring = sim.ring && Math.abs(Math.hypot(b.cx - sim.ring.x, b.cz - sim.ring.z) - sim.ring.r) < b.radius + 22 ? sim.ring : null;
+      const ring = sim.ring && Math.abs(sim.ring.rim(b.cx, b.cz)) < b.radius + 22 ? sim.ring : null;
       const crowded = v.crowded ? 1 : 0;
       for (let k = 0; k < n; k++) {
         const i = list[k];
@@ -478,7 +478,7 @@ export class Soldiers {
         Z[i] += VZ[i] * dt;
         if (ring && ring.inside(X[i], Z[i]) !== side) {
           // through an opening, or not at all
-          const a = ring.angle(X[i], Z[i]), q = ring.index(a), off = Math.hypot(X[i] - ring.x, Z[i] - ring.z) * Math.sin(a - ring.angleOf(q));
+          const a = ring.angle(X[i], Z[i]), q = ring.index(a), off = wrapAngle(a - ring.angleOf(q)) * ring.r;
           if (!ring.passable(q, b.team) || Math.abs(off) > ring.half(q)) { X[i] = this.px[i]; Z[i] = this.pz[i]; }
         }
         const speed = Math.sqrt(VX[i] * VX[i] + VZ[i] * VZ[i]);
@@ -563,22 +563,22 @@ export class Soldiers {
       if (Math.hypot(t.x - this.x[i], t.z - this.z[i]) < 1.6) { this.rise[i] = 0.995; return true; }
       ga = r.angle(t.x, t.z); rad = -0.9;
     }
-    const d = wrapAngle(ga - at), na = at + Math.sign(d) * Math.min(Math.abs(d), 0.07), t = r.point(na, r.poly(na) + rad), gap = this.walk(i, t.x, t.z, spd * 1.35, dt);
-    const ca = r.angle(this.x[i], this.z[i]), cr = Math.hypot(this.x[i] - r.x, this.z[i] - r.z), po = r.poly(ca), ok = Math.max(po - 1.2, Math.min(po + 0.75, cr));
+    const d = wrapAngle(ga - at), na = at + Math.sign(d) * Math.min(Math.abs(d), 0.07), t = r.point(na, r.r + rad), gap = this.walk(i, t.x, t.z, spd * 1.35, dt);
+    const ca = r.angle(this.x[i], this.z[i]), cr = r.r + r.rim(this.x[i], this.z[i]), po = r.r, ok = Math.max(po - 1.2, Math.min(po + 0.75, cr));
     if (ok !== cr) { const q = r.point(ca, ok), kk = 1 - Math.exp(-dt * 8); this.x[i] += (q.x - this.x[i]) * kk; this.z[i] += (q.z - this.z[i]) * kk; }
     this.lift[i] += (r.heightAt(ca) - this.lift[i]) * (1 - Math.exp(-dt * 5));
     if (gap > 1) this.turn(i, this.vx[i], this.vz[i], dt);
     else if (e?.aloft) this.turn(i, e.cx - b.cx, e.cz - b.cz, dt);
-    else this.turn(i, this.x[i] - r.x, this.z[i] - r.z, dt);
+    else { const y = r.yaw(ca); this.turn(i, Math.sin(y), Math.cos(y), dt); }
     return true;
   }
   /** Everybody straight into his place on the wall walk. */
   seatWall(b: Battalion, list: number[]) {
     const r = this.sim.ring!, n = list.length, w = Math.max(1, Math.min(b.width, n));
     list.forEach((i, k) => {
-      const row = Math.min(2, (k / w) | 0), inRow = Math.min(w, n - row * w), a = b.wa + (((k % w) - (inRow - 1) / 2) * 1.15) / r.r, q = r.point(a, r.poly(a) + 0.55 - row * 0.72);
+      const row = Math.min(2, (k / w) | 0), inRow = Math.min(w, n - row * w), a = b.wa + (((k % w) - (inRow - 1) / 2) * 1.15) / r.r, q = r.point(a, r.r + 0.55 - row * 0.72);
       this.x[i] = this.px[i] = q.x; this.z[i] = this.pz[i] = q.z; this.rise[i] = 1; this.lift[i] = r.heightAt(a); this.vx[i] = this.vz[i] = 0; this.moving[i] = 0;
-      this.face[i] = Math.atan2(q.x - r.x, q.z - r.z);
+      this.face[i] = r.yaw(a);
     });
   }
 

@@ -11,11 +11,11 @@ import { waterMaterial } from '../../looks/realistic/water';
 import { BT } from '../../core/config';
 import { Gear, LADDERS, LADDER_GAP } from '../../core/siege';
 import { WALL_PARTS } from '../../core/walls';
-import { LOOKS } from './streets';
+import { LOOKS, PIECE } from './streets';
 import { BAILEY, CHAPEL, COTTAGE, CROFT, FIRE, GARDEN, MARKETPLACE, PEN, RACK, RAMSHED, TENT, TIMBER, TOWERYARD, TOWNHOUSE, WALL_R, WELL, YARD, pileOf } from './battle';
 import { basketGeo, bridgeGeo, cartGeo, craneGeo, debrisGeo, fireGeo, gardenGeo, ladderGeo, loadGeo, penGeo, pileGeo, ramGeo, ramLogGeo, siegeTowerGeo, tentGeo, timberGeo, trestleGeo, wellGeo, woodpileGeo } from './siegeModels';
 import { baileyGeo, barnGeo, chapelGeo, churchGeo, cottageGeo, fenceGeo, frameGeo, gabledGeo, hutGeo, longhouseGeo, marketGeo, merchantGeo, narrowGeo, scaffoldGeo, townhouseGeo, treeGeo, yardGeo } from './townModels';
-import { PIECE, doorGeo, gateGeo, rubbleGeo, wallGeo } from './wallModels';
+import { doorGeo, gateGeo, rubbleGeo, wallGeo } from './wallModels';
 
 const FLAME = new THREE.Color(1, 0.42, 0.1), SOOT = new THREE.Color(0.09, 0.08, 0.075), HAZE = new THREE.Color(0.62, 0.6, 0.57);
 /** Cloth of towns that belong to nobody: undyed wool. */
@@ -322,7 +322,7 @@ export class BattleScene extends RealisticScene {
     if (ring) ring.parts.forEach((p, k) => {
       const v = ring.mend[k] >= 0 ? ring.mend[k] : ring.raised[k];
       if (!(v > 0 && v < 1)) return;
-      const yaw = Math.atan2(p.x - ring.x, p.z - ring.z), c = Math.cos(yaw), s = Math.sin(yaw);
+      const yaw = ring.yaw(ring.angleOf(k)), c = Math.cos(yaw), s = Math.sin(yaw);
       for (const l of [-0.25, 0.25]) scaffold(p.x + c * l * PIECE, p.z - s * l * PIECE, yaw, PIECE / 2 - 0.4, 6.6, 4.4);
     });
     H.forEach((h, i) => {
@@ -454,7 +454,7 @@ export class BattleScene extends RealisticScene {
       (g.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, (k * 0.37) % 1, cut, ruin, 0);
     };
     if (ring) ring.parts.forEach((p, i) => {
-      const yaw = Math.atan2(p.x - ring.x, p.z - ring.z);
+      const yaw = ring.yaw(ring.angleOf(i));
       const up = ring.raised[i];
       if (up < 1) { if (up > 0) put(p.type === BT.Wall ? 0 : 1, p.x, p.z, yaw, 0.2 + (p.type === BT.Wall ? 9.4 : 14.6) * up); return; }
       if (!p.alive) {

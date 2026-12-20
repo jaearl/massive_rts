@@ -247,7 +247,7 @@ export function battleControls(o: ControlOptions): Controls {
     for (let i = 0; i < WALL_PARTS * 3; i++) {
       const a = (i / (WALL_PARTS * 3)) * Math.PI * 2, k = r.index(a);
       if (!r.parts[k].alive) continue;
-      const half = Math.PI / (WALL_PARTS * 3), at = (q: number, h: number) => { const p = r.point(q, r.poly(q)); return view.project(p.x, view.heightAt(p.x, p.z) + h, p.z); };
+      const half = Math.PI / (WALL_PARTS * 3), at = (q: number, h: number) => { const p = r.point(q, r.r); return view.project(p.x, view.heightAt(p.x, p.z) + h, p.z); };
       const p0 = at(a - half, 0), p1 = at(a + half, 0), q0 = at(a - half, 7.6), q1 = at(a + half, 7.6);
       if (!p0 || !p1 || !q0 || !q1) continue;
       const lo = Math.min(p0.x, p1.x) - 1, hi = Math.max(p0.x, p1.x) + 1, t = (x - p0.x) / (p1.x - p0.x || 1e-6);

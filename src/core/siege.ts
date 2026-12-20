@@ -27,7 +27,7 @@ export function mount(w: Sim, b: Battalion, a: number) {
 }
 /** Put the anchor on the wall walk, facing out. */
 function stand(w: Sim, b: Battalion, a: number) {
-  const r = w.ring!, rad = r.poly(a), p = r.point(a, rad + 0.6), q = r.point(a, rad + 1.6);
+  const r = w.ring!, p = r.point(a, r.r + 0.6), q = r.point(a, r.r + 1.6);
   b.wa = a; b.ax = b.tx = p.x; b.az = b.tz = p.z; b.dx = b.odx = q.x - p.x; b.dz = b.odz = q.z - p.z;
   b.width = Math.max(1, Math.ceil(b.count / WALL_RANKS));
 }
@@ -169,7 +169,7 @@ export function stepWall(w: Sim, b: Battalion, dt: number): boolean {
   const d = b.dock;
   if (!d) return false;
   if (!r.docks.includes(d)) { b.dock = null; b.climb = 0; return false; }
-  if (d.up < 1 || Math.hypot(b.tx - b.ax, b.tz - b.az) > 3 || Math.hypot(b.ax - r.x, b.az - r.z) > r.r + 14) return false;
+  if (d.up < 1 || Math.hypot(b.tx - b.ax, b.tz - b.az) > 3 || r.rim(b.ax, b.az) > 14) return false;
   b.moving = false; b.wa = d.a;
   if (b.melee >= 0) { b.climb = Math.max(0.12, b.climb - dt * 0.02); return true; }
   b.climb += dt / (d.kind === Gear.Tower ? 8 : 6 + 14 * Math.min(1, b.count / 160));
@@ -222,7 +222,7 @@ export function pelt(w: Sim, b: Battalion) {
   let best: Battalion | null = null, bd = 13;
   for (const e of w.batList) {
     if (e.team === b.team || !e.count || e.aloft || e.inside) continue;
-    const out = Math.hypot(e.ax - r.x, e.az - r.z) - r.r;
+    const out = r.rim(e.ax, e.az);
     if (out < bd && Math.abs(wrapAngle(r.angle(e.ax, e.az) - b.wa)) * r.r < b.frontage / 2 + 5) { bd = out; best = e; }
   }
   b.cd = best ? 3 : 1;

@@ -4,6 +4,7 @@
 // stands at the edge. Open fields all around. Nobody planned it, but the same town always comes out the same.
 // Coordinates are the town's own: `f` metres towards the main gate, `l` metres sideways. Facing is an angle from +f to +l.
 import { rng } from '../../core/terrain';
+import { Outline, WALL_PARTS } from '../../core/walls';
 
 /** A bend or a corner in a street. */
 export interface Node {
@@ -23,16 +24,46 @@ export interface HousePlot extends Lot { /** Which model (see LOOKS). */ look: n
 export interface Croft extends Lot { house: HousePlot; /** 0 beds, 1 ploughed, 2 animals. */ use: number; }
 /** One furlong of the open fields: a bundle of strips, all with the same crop. 0 ploughed, 1 green, 2 ripe. */
 export interface Field { l: number; f: number; face: number; w: number; d: number; crop: number; /** A small close inside the walls, tilled once there are walls. */ inner?: boolean; }
-export interface TownPlan { nodes: Node[]; /** Where each road leaves the town. */ gates: number[]; market: number[]; works: Lot[]; church: Lot; castle: Lot | null; houses: HousePlot[]; crofts: Croft[]; wells: Lot[]; fields: Field[]; }
+export interface TownPlan { /** Where the wall will run. */ line: Outline; nodes: Node[]; /** Where each road leaves the town. */ gates: number[]; market: number[]; works: Lot[]; church: Lot; castle: Lot | null; houses: HousePlot[]; crofts: Croft[]; wells: Lot[]; fields: Field[]; }
 
 /** Houses by look: cottage, longhouse, small cottage, and the narrow town house with its gable to the street. Front and depth in metres. */
 export const LOOKS: [number, number][] = [[9, 5], [13.5, 5.6], [6.4, 4.8], [5.4, 10]];
-/** Distance from the middle to the wall. */
+/** Distance from the middle to the wall, give or take: no town is round. */
 export const WALL_R = 150;
 /** The watch needs room behind the wall, and nothing is built right in front of it. */
-const EDGE = WALL_R - 11, OUTSIDE = WALL_R + 16, FAR = WALL_R + 74, MOST = 304;
+const EDGE = -11, OUTSIDE = 16, FAR = 74, MOST = 304;
+/** Length of one piece of wall. */
+export const PIECE = 2 * WALL_R * Math.tan(Math.PI / WALL_PARTS);
 /** What a work wants to be near, and how much ground it needs. */
 export interface Need { like: number; w: number; d: number; }
+
+/** The line of the wall: straight runs from corner to corner, longer one way than the other, no two towns alike. */
+export function outline(id: number): Outline {
+  const r = rng(id * 131 + 5), tilt = r() * Math.PI, long = 1.08 + r() * 0.2, N = 9 + Math.floor(r() * 3), front = 0.9 + r() * 0.14, w = 0.24 + r() * 0.16, pts: [number, number][] = [];
+  // the main gate looks (almost) straight ahead
+  pts.push([-w, front + (r() - 0.5) * 0.05], [w * (0.8 + r() * 0.5), front + (r() - 0.5) * 0.05]);
+  for (let k = 1; k < N; k++) {
+    const a = 0.45 + ((k - 0.5 + (r() - 0.5) * 0.75) / (N - 1)) * (Math.PI * 2 - 0.9), c = Math.cos(a - tilt), q = Math.sin(a - tilt), R = (0.9 + r() * 0.22) / Math.sqrt((c / long) ** 2 + (q * long) ** 2);
+    pts.push([Math.sin(a) * R, Math.cos(a) * R]);
+  }
+  // hull, going round from +f to +l
+  pts.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const half = (P: [number, number][]) => { const h: [number, number][] = []; for (const p of P) { while (h.length > 1) { const [a, b] = h.slice(-2); if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) < 0) break; h.pop(); } h.push(p); } h.pop(); return h; };
+  const hull = [...half(pts), ...half([...pts].reverse())];
+  // pace it out in pieces of one length, the first one with its middle straight ahead
+  const at: number[] = [0]; hull.forEach((p, i) => { const q = hull[(i + 1) % hull.length]; at.push(at[i] + Math.hypot(q[0] - p[0], q[1] - p[1])); });
+  const all = at[hull.length], spot = (s: number): [number, number] => { s = ((s % all) + all) % all; let i = 0; while (at[i + 1] < s) i++; const p = hull[i], q = hull[(i + 1) % hull.length], t = (s - at[i]) / (at[i + 1] - at[i]); return [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]; };
+  let s0 = 0;
+  for (let i = 0, bd = Infinity; i < 2000; i++) { const s = (i / 2000) * all, p = spot(s), d = p[1] > 0 ? Math.abs(p[0]) : Infinity; if (d < bd) { bd = d; s0 = s; } }
+  const pace = (L: number) => {
+    const v: [number, number][] = []; let s = s0 - L / 2;
+    for (let k = 0; k < WALL_PARTS; k++) { const p = spot(s); v.push(p); let lo = s + L, hi = s + L * 2.2; for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2, q = spot(m); if (Math.hypot(q[0] - p[0], q[1] - p[1]) < L) lo = m; else hi = m; } s = lo; }
+    return { v, short: s0 - L / 2 + all - s };
+  };
+  let lo = (all / WALL_PARTS) * 0.85, hi = all / WALL_PARTS;
+  for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (pace(m).short > 0) lo = m; else hi = m; }
+  return new Outline(pace(lo).v.map(([l, f]) => [(l * PIECE) / lo, (f * PIECE) / lo]));
+}
 
 const plans = new Map<number, TownPlan>();
 export function townPlan(id: number, castle: boolean, needs: Need[]): TownPlan {
@@ -52,64 +83,80 @@ function lay(id: number, castled: boolean, needs: Need[]): TownPlan {
 
   // ---- the through road, from the back gate past the market to the main gate; it was here before the town was
   const A = (r() < 0.5 ? -1 : 1) * (7 + r() * 8), B = (r() - 0.5) * 12, mid = (r() - 0.5) * 18, long = 30 + r() * 14, wide = 6 + r() * 3;
-  const main: number[] = [];
-  for (let f = -FAR; f <= WALL_R + 1; f += 7) {
-    const t = f / WALL_R, bend = Math.abs(t) >= 1 ? 0 : (A * Math.cos(t * Math.PI / 2) + B * Math.sin(t * Math.PI)) * Math.min(1, (1 - Math.abs(t)) * 4);
-    const k = node(bend + (t < -1 ? Math.sin((t + 1) * 5) * 7 : 0), f, 3.2 + wide * bump((f - mid) / long), 3.1);
+  const line = outline(id), rim = (l: number, f: number) => line.rim(l, f);
+  /** A gate: `d` metres out from it (or in), `u` metres aside. */
+  const gate = (q: number, d: number, u = 0): [number, number] => { const k = (q * WALL_PARTS) / 4, c = line.c[k], n = line.n[k], t = line.t[k]; return [c[0] + n[0] * d + t[0] * u, c[1] + n[1] * d + t[1] * u]; };
+  /** A road past these spots, with a bend every seven metres. */
+  const curve = (P: [number, number][]) => {
+    const out: [number, number][] = [P[0]];
+    for (let i = 0; i + 1 < P.length; i++) {
+      const a = P[Math.max(0, i - 1)], b = P[i], d = P[i + 1], e = P[Math.min(P.length - 1, i + 2)], L = Math.hypot(d[0] - b[0], d[1] - b[1]), la = Math.hypot(b[0] - a[0], b[1] - a[1]) || L, le = Math.hypot(e[0] - d[0], e[1] - d[1]) || L, n = Math.max(1, Math.round(L / 7));
+      const m0 = [0, 1].map((j) => ((d[j] - a[j]) / (L + la)) * L), m1 = [0, 1].map((j) => ((e[j] - b[j]) / (L + le)) * L);
+      for (let k = 1; k <= n; k++) { const t = k / n, t2 = t * t, t3 = t2 * t, h = [2 * t3 - 3 * t2 + 1, t3 - 2 * t2 + t, 3 * t2 - 2 * t3, t3 - t2]; out.push([0, 1].map((j) => h[0] * b[j] + h[1] * m0[j] + h[2] * d[j] + h[3] * m1[j]) as [number, number]); }
+    }
+    return out;
+  };
+  const wob = () => (r() - 0.5) * 16, g0 = gate(0, -14), g2 = gate(2, -14), main: number[] = [];
+  const mids = [0.22, 0.42, 0.62, 0.82].map((t): [number, number] => [g2[0] + (g0[0] - g2[0]) * t + A * Math.sin(t * Math.PI) + B * Math.sin(t * Math.PI * 2), g2[1] + (g0[1] - g2[1]) * t]);
+  for (const [l, f] of curve([gate(2, FAR, wob()), gate(2, 42, wob()), gate(2, 10), g2, ...mids, g0, gate(0, 2)])) {
+    const k = node(l, f, 3.2 + wide * bump((f - mid) / long), 3.1);
     if (main.length) link(main[main.length - 1], k);
     main.push(k);
   }
   streets.push(main);
-  const heart = closest(main, nodes[main[0]].l, mid), centre = nodes[heart];
+  const level = (f: number) => main.reduce((b, k) => (Math.abs(nodes[k].f - f) < Math.abs(nodes[b].f - f) ? k : b), main[0]);
+  const heart = level(mid), centre = nodes[heart];
   const market = main.filter((k) => nodes[k].half > 4.2);
 
   // ---- roads from the side gates, meeting it where they happen to
   const roads: number[][] = [];
   for (const s of [1, -1]) {
-    const join = closest(main, A, mid + s * (12 + r() * 26) * (r() < 0.5 ? 1 : -1)), p = nodes[join], a = (r() - 0.5) * 34, b = (r() - 0.5) * 16, line = [join];
-    const n = Math.round((FAR - 6) / 7);
-    for (let i = 1; i <= n; i++) {
-      const l = s * (i / n) * FAR, t = Math.min(1, Math.abs(l) / WALL_R), f = Math.abs(l) >= WALL_R - 8 ? Math.sin((Math.abs(l) - WALL_R) * 0.04) * (Math.abs(l) > WALL_R ? 8 : 0) : p.f * (1 - t) ** 1.3 * 1 + a * Math.sin(t * Math.PI) + b * Math.sin(t * Math.PI * 2);
-      if (Math.abs(l - p.l) < 5 || (l - p.l) * s < 0) continue;
+    const join = level(mid + s * (12 + r() * 26) * (r() < 0.5 ? 1 : -1)), p = nodes[join], a = (r() - 0.5) * 30, b = (r() - 0.5) * 18, road = [join], g = s > 0 ? 1 : 3, to = gate(g, -14);
+    for (const [l, f] of curve([[p.l, p.f], [p.l + (to[0] - p.l) * 0.35, p.f + (to[1] - p.f) * 0.2 + a], [p.l + (to[0] - p.l) * 0.7, p.f + (to[1] - p.f) * 0.6 + b], to, gate(g, 10), gate(g, 42, wob()), gate(g, FAR, wob())]).slice(1)) {
       const k = node(l, f, 2.5);
-      link(line[line.length - 1], k); line.push(k);
+      link(road[road.length - 1], k); road.push(k);
     }
-    roads.push(line); streets.push(line);
+    roads.push(road); streets.push(road);
   }
 
   // ---- the castle, at the edge with its back to the wall
   let castle: Lot | null = null;
   const side = r() < 0.5 ? 1 : -1;
   if (castled) {
-    const a = side * (2.2 + r() * 0.3), d = WALL_R - 34;
-    castle = { l: Math.sin(a) * d, f: Math.cos(a) * d, face: a + Math.PI, w: 46, d: 46, node: 0, cost: 0 };
+    // where the wall runs straightest, between the back gate and the side gate
+    const bend = (k: number) => [-1, 0].reduce((q, i) => q + Math.abs(line.n[k + i][0] * line.n[k + i + 1][1] - line.n[k + i][1] * line.n[k + i + 1][0]), 0);
+    const ks = [15, 16, 17, 18].map((k) => (side > 0 ? k : WALL_PARTS - k)), k = ks.reduce((b, q) => (bend(q) < bend(b) ? q : b), ks[Math.floor(r() * 4)]), n = line.n[k];
+    castle = { l: 0, f: 0, face: Math.atan2(-n[0], -n[1]), w: 46, d: 46, node: 0, cost: 0 };
+    const t = line.t[k];
+    for (let d = 29; d < 60; d++) { castle.l = line.c[k][0] - n[0] * d; castle.f = line.c[k][1] - n[1] * d; if ([-25, 25].every((u) => rim(castle!.l + n[0] * 25 + t[0] * u, castle!.f + n[1] * 25 + t[1] * u) < -3.5)) break; }
   }
   const inCastle = (l: number, f: number, by: number) => !!castle && Math.hypot(l - castle.l, f - castle.f) < 27 + by;
 
   // ---- lanes: from one road across to the next, starting wherever somebody first walked; alleys between them
-  const lane = (from: number, to: number, bend: number, half: number, step = 7) => {
+  const lane = (from: number, to: number, bend: number, half: number, step = 7, hug = false) => {
     const p = nodes[from], q = nodes[to], L = Math.hypot(q.l - p.l, q.f - p.f), n = Math.max(1, Math.round(L / step)), pts: [number, number][] = [], ph = r() * 6;
     for (let i = 1; i < n; i++) {
       const t = i / n, o = bend * Math.sin(t * Math.PI) + Math.sin(t * 7 + ph) * Math.min(2.6, L * 0.03);
       let l = p.l + (q.l - p.l) * t + ((q.f - p.f) / L) * o, f = p.f + (q.f - p.f) * t - ((q.l - p.l) / L) * o;
-      const d = Math.hypot(l, f);
-      if (d > EDGE - 8) { l *= (EDGE - 8) / d; f *= (EDGE - 8) / d; }
+      // the outermost lane keeps to the line where the wall will run
+      if (hug) for (let k = Math.min(1, Math.sin(t * Math.PI) * 1.7) * 0.5; k > 0 && rim(l, f) < -30; k -= 0.02) { l *= 1.02; f *= 1.02; }
+      while (rim(l, f) > EDGE - 8) { l *= 0.97; f *= 0.97; }
       if (inCastle(l, f, 3)) return null;
       pts.push([l, f]);
     }
-    const line = [from];
-    for (const [l, f] of pts) { const k = node(l, f, half); link(line[line.length - 1], k); line.push(k); }
-    link(line[line.length - 1], to); line.push(to); streets.push(line);
-    return line;
+    const way = [from];
+    for (const [l, f] of pts) { const k = node(l, f, half); link(way[way.length - 1], k); way.push(k); }
+    link(way[way.length - 1], to); way.push(to); streets.push(way);
+    return way;
   };
   const front = main.slice(main.indexOf(heart)), back = main.slice(0, main.indexOf(heart) + 1).reverse();
   for (const [P, Q] of [[front, roads[0]], [roads[0], back], [back, roads[1]], [roads[1], front]]) {
     const across: number[][] = [];
-    const at = (line: number[], want: number) => line.reduce((b, k) => (Math.abs(dist(k, 0, 0) - want) < Math.abs(dist(b, 0, 0) - want) ? k : b), line[0]);
+    const at = (road: number[], want: number) => road.filter((k) => rim(nodes[k].l, nodes[k].f) < EDGE - 4).reduce((b, k) => (Math.abs(dist(k, 0, 0) - want) < Math.abs(dist(b, 0, 0) - want) ? k : b), road[0]);
     for (const d of [47, 82, 118]) {
       if (r() < 0.12) continue;
       // bulging outwards, more or less: lanes cut corners
-      const l = lane(at(P, d + (r() - 0.5) * 24), at(Q, d + (r() - 0.5) * 24), -d * (0.12 + r() * 0.38), 1.9);
+      const l = lane(at(P, d + (r() - 0.5) * 24), at(Q, d + (r() - 0.5) * 24), -d * (0.12 + r() * 0.38), 1.9, 7, d > 100);
       if (l && l.length > 3) across.push(l);
     }
     for (let i = 0; i < across.length; i++) for (let k = 0, n = i && r() < 0.7 ? 2 : 1; k < n; k++) {
@@ -155,7 +202,7 @@ function lay(id: number, castled: boolean, needs: Need[]): TownPlan {
   };
   const take = (o: Lot) => { const R = Math.hypot(o.w, o.d) / 2; for (let i = Math.floor((o.l - R) / CELL); i <= Math.floor((o.l + R) / CELL); i++) for (let j = Math.floor((o.f - R) / CELL); j <= Math.floor((o.f + R) / CELL); j++) { const c = i * 1000 + j; (grid.get(c) ?? grid.set(c, []).get(c)!).push(o); } };
   const free = (o: Lot) => {
-    const R = Math.hypot(o.w, o.d) / 2, ds = corners(o).map(([l, f]) => Math.hypot(l, f)), lo = Math.min(...ds), hi = Math.max(...ds);
+    const R = Math.hypot(o.w, o.d) / 2, ds = corners(o).map(([l, f]) => rim(l, f)), lo = Math.min(...ds), hi = Math.max(...ds);
     if ((hi > EDGE && lo < OUTSIDE) || hi > FAR + 30) return false;
     // the ground before the main gate belongs to the soldiers
     if (lo >= OUTSIDE && o.f > 20 && Math.abs(o.l) < 190) return false;
@@ -189,7 +236,7 @@ function lay(id: number, castled: boolean, needs: Need[]): TownPlan {
   const works: Lot[] = needs.map((n, i) => {
     // the first market is the wide part of the street itself
     if (n.like < 0) { const k = market[Math.floor(market.length * (i % 2 ? 0.68 : 0.34))] ?? heart, p = nodes[k], q = nodes[p.next[0]]; return { l: p.l, f: p.f, face: Math.atan2(q.l - p.l, q.f - p.f) + Math.PI / 2, w: n.w, d: n.d, node: k, cost: p.cost }; }
-    const o = best(n.w, n.d, (q) => Math.abs(Math.hypot(q.l - centre.l, q.f - centre.f) - n.like) + (Math.hypot(q.l, q.f) > WALL_R ? 60 : 0));
+    const o = best(n.w, n.d, (q) => Math.abs(Math.hypot(q.l - centre.l, q.f - centre.f) - n.like) + (rim(q.l, q.f) > 0 ? 60 : 0));
     take(o);
     return o;
   });
@@ -198,7 +245,7 @@ function lay(id: number, castled: boolean, needs: Need[]): TownPlan {
   const house = (o: Lot | null, look: number) => {
     if (!o || !free(o)) return null;
     // people settle near the others, but never quite in order; now and then somebody likes it lonely; outside the gates they come last
-    const at = Math.hypot(o.l, o.f), h: HousePlot = { ...o, look, cost: (o.cost + at * 0.3) * (0.62 + r() * 0.8) * (at > 60 && at < WALL_R && r() < 0.06 ? 0.3 : 1) + (at > WALL_R ? 55 : 0) };
+    const at = Math.hypot(o.l, o.f), away = rim(o.l, o.f) > 0, h: HousePlot = { ...o, look, cost: (o.cost + at * 0.3) * (0.62 + r() * 0.8) * (at > 60 && !away && r() < 0.06 ? 0.3 : 1) + (away ? 55 : 0) };
     houses.push(h); take(o);
     return h;
   };
@@ -232,7 +279,7 @@ function lay(id: number, castled: boolean, needs: Need[]): TownPlan {
   }
   // wells where people meet
   const wells: Lot[] = [];
-  for (const k of [heart, ...nodes.map((_, i) => i).filter((i) => i !== heart && nodes[i].next.length > 2 && dist(i, 0, 0) < EDGE && r() < 0.35)]) {
+  for (const k of [heart, ...nodes.map((_, i) => i).filter((i) => i !== heart && nodes[i].next.length > 2 && rim(nodes[i].l, nodes[i].f) < EDGE && r() < 0.35)]) {
     const p = nodes[k], a = r() * 6.28;
     for (let i = 0; i < 8; i++) { const e = a + i * 0.8, out = k === heart ? p.half * 0.55 : p.half + 1.8, o: Lot = { l: p.l + Math.sin(e) * out, f: p.f + Math.cos(e) * out, face: e + Math.PI, w: 2.8, d: 2.8, node: k, cost: p.cost }; if (k === heart || (free({ ...o, w: 1.5, d: 1.5 }))) { take(o); wells.push(o); break; } }
   }
@@ -251,13 +298,13 @@ function lay(id: number, castled: boolean, needs: Need[]): TownPlan {
   }
   const big = [...works.filter((_, i) => needs[i].like >= 0), church, ...(castle ? [castle] : [])], closes: Lot[] = [];
   for (let k = 0; k < 500; k++) {
-    const a = r() * Math.PI * 2, d = 40 + r() * 92, n = nodes[closest(nodes.map((_, i) => i), Math.sin(a) * d, Math.cos(a) * d)], w = 15 + r() * 11, e = 20 + r() * 14;
+    const a = r() * Math.PI * 2, d = 40 + r() * 115, n = nodes[closest(nodes.map((_, i) => i), Math.sin(a) * d, Math.cos(a) * d)], w = 15 + r() * 11, e = 20 + r() * 14;
     const o: Lot = { l: Math.sin(a) * d, f: Math.cos(a) * d, face: Math.atan2(n.l - Math.sin(a) * d, n.f - Math.cos(a) * d), w, d: e, node: 0, cost: 0 }, R = Math.hypot(w, e) / 2;
-    if (d + R > EDGE + 3 || around(ways, o, R + 4, (q) => q.half > 2.4 && off(o, q.l, q.f) < q.half + 1.5) || [...big, ...closes].some((q) => clash({ ...o, w: w + 2, d: e + 2 }, q))) continue;
+    if (rim(o.l, o.f) > EDGE + 3 - R || around(ways, o, R + 4, (q) => q.half > 2.4 && off(o, q.l, q.f) < q.half + 1.5) || [...big, ...closes].some((q) => clash({ ...o, w: w + 2, d: e + 2 }, q))) continue;
     closes.push(o); fields.push({ l: o.l, f: o.f, face: o.face, w, d: e, crop: Math.floor(r() * 4), inner: true });
   }
   fields.sort((p, q) => Math.hypot(p.l, p.f) - Math.hypot(q.l, q.f));
-  return { nodes, gates: [main[main.length - 1], main[0], roads[0][roads[0].length - 1], roads[1][roads[1].length - 1]], market, works, church, castle, houses, crofts, wells, fields };
+  return { line, nodes, gates: [main[main.length - 1], main[0], roads[0][roads[0].length - 1], roads[1][roads[1].length - 1]], market, works, church, castle, houses, crofts, wells, fields };
 }
 /** Is this point on (or within `by` metres of) a lot? */
 export function over(o: { l: number; f: number; face: number; w: number; d: number }, l: number, f: number, by = 0) {
