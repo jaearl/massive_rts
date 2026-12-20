@@ -27,6 +27,59 @@ export function townhouseGeo() {
   return b.build();
 }
 
+/** A long low house, people at one end and animals at the other: stone footing, hipped thatch, cart door. */
+export function longhouseGeo() {
+  const b = new PartBuilder(Rig.Static), W = 5.6, D = 2.9, a = Math.atan2(1.7, 1.45), len = Math.hypot(1.7, 1.45) + 0.6;
+  b.box(W + 0.3, 0.9, D + 0.25, { c: DARK, m: L.Rubble, uv: 1.6, pos: [0, 0.4, 0] });
+  b.box(W, 1.9, D, { c: 0xbfae8c, m: L.Plaster, uv: 2.5, pos: [0, 1.3, 0] });
+  b.gable(W, 1.7, D, { c: 0x8a6a48, m: L.Planks, uv: 1.4, pos: [0, 2.25, 0] });
+  for (const x of [-2.82, -1, 0.9, 2.82]) for (const z of [-1, 1]) b.box(0.16, 1.5, 0.12, beam([x, 1.55, z * (D / 2 + 0.02)]));
+  for (const s of [-1, 1]) b.box(W + 0.8, 0.36, len, { c: 0x94804f, m: L.Thatch, uv: 1.6, pos: [0, 3.02, s * 0.95], rot: [s * a, 0, 0] });
+  b.box(W + 0.8, 0.22, 0.45, { c: 0x7e6a42, m: L.Thatch, uv: 1.6, pos: [0, 3.98, 0] });
+  b.box(1.5, 1.75, 0.1, { c: OAK, m: L.Planks, uv: 1, pos: [1.85, 0.95, D / 2 + 0.08] });
+  b.box(0.8, 1.55, 0.1, { c: OAK, m: L.Planks, uv: 1, pos: [-0.5, 0.95, D / 2 + 0.08] });
+  b.box(0.5, 0.45, 0.08, { c: 0x1c1510, m: L.Flat, pos: [-1.9, 1.6, D / 2 + 0.05] });
+  b.box(0.65, 1.4, 0.65, { c: DARK, m: L.Rubble, uv: 1.4, pos: [1.2, 3.8, -0.6] });
+  return b.build();
+}
+
+/** A small house of boards with a lean-to at its side. */
+export function hutGeo() {
+  const b = new PartBuilder(Rig.Static), a = Math.atan2(1.35, 1.25), len = Math.hypot(1.35, 1.25) + 0.45;
+  b.box(2.9, 0.35, 2.7, { c: DARK, m: L.Rubble, uv: 1.6, pos: [0.35, 0.12, 0] });
+  b.box(2.6, 2, 2.4, { c: 0x84684a, m: L.Planks, uv: 1.4, pos: [0.4, 1.25, 0] });
+  b.gable(2.6, 1.35, 2.4, { c: 0x84684a, m: L.Planks, uv: 1.4, pos: [0.4, 2.25, 0] });
+  for (const s of [-1, 1]) b.box(3.2, 0.16, len, { c: 0x6e5a48, m: L.Shingle, uv: 1.3, pos: [0.4, 2.95, s * 0.78], rot: [s * a, 0, 0] });
+  // the lean-to, open in front, with the firewood in it
+  b.box(1.35, 0.13, 2.5, { c: 0x8c7648, m: L.Thatch, uv: 1.4, pos: [-1.45, 1.95, 0], rot: [0, 0, 0.3] });
+  for (const z of [-1.05, 1.05]) b.box(0.13, 1.7, 0.13, beam([-1.95, 0.85, z]));
+  for (let y = 0; y < 4; y++) for (let k = 0; k < 4; k++) b.cyl(0.1, 0.1, 0.9, 6, beam([-1.1 - k * 0.2, 0.12 + y * 0.19, -0.5], [Math.PI / 2, 0, 0], (y + k) % 3 ? 0x7a5a38 : 0x9a7a50));
+  b.box(0.8, 1.55, 0.1, { c: OAK, m: L.Planks, uv: 1, pos: [0.1, 1.05, 1.24] });
+  b.box(0.45, 0.45, 0.08, { c: 0x1c1510, m: L.Flat, pos: [1.15, 1.5, 1.22] });
+  b.box(0.6, 1.5, 0.6, { c: DARK, m: L.Rubble, uv: 1.4, pos: [1.2, 3.1, -0.6] });
+  return b.build();
+}
+
+/** A merchant's house with its gable to the street: each floor leans out over the one below, tiled roof. */
+export function gabledGeo() {
+  const b = new PartBuilder(Rig.Static), W = 3.7, D = 3.5, Q = Math.PI / 2, a = Math.atan2(2.6, W / 2 + 0.3), len = Math.hypot(2.6, W / 2 + 0.3) + 0.45, wall = 0xd6c8a4;
+  b.box(W - 0.3, 2.1, D, { c: STONE, m: L.Ashlar, uv: 1.8, pos: [0, 1.05, 0] });
+  b.box(W, 1.9, D + 0.4, { c: wall, m: L.Plaster, uv: 2.5, pos: [0, 3.05, 0.1] });
+  b.gable(D + 0.7, 2.6, W + 0.1, { c: wall, m: L.Plaster, uv: 2.5, pos: [0, 4, 0.2], rot: [0, Q, 0] });
+  const z = D / 2 + 0.34;
+  for (const y of [2.15, 4]) b.box(W + 0.2, 0.18, 0.14, beam([0, y, z]));
+  for (const x of [-1.75, -0.6, 0.6, 1.75]) b.box(0.16, 1.8, 0.12, beam([x, 3.05, z]));
+  for (const s of [-1, 1]) { b.box(0.13, 1.5, 0.1, beam([s * 1.18, 3.05, z], [0, 0, s * 0.6])); b.box(0.16, len, 0.12, beam([s * 1.0, 5.25, D / 2 + 0.58], [0, 0, s * (Q - a)])); }
+  b.box(0.15, 2.3, 0.12, beam([0, 5.1, D / 2 + 0.56]));
+  for (const x of [0, -1.18, 1.18]) b.box(0.55, 0.7, 0.1, { c: 0x1c1510, m: L.Flat, pos: [x, x ? 3.25 : 3.1, z + 0.02] });
+  b.box(0.5, 0.6, 0.1, { c: 0x1c1510, m: L.Flat, pos: [0.42, 4.75, D / 2 + 0.56] });
+  for (const s of [-1, 1]) b.box(len, 0.2, D + 1.3, { c: 0x8a4a34, m: L.Shingle, uv: 1.3, pos: [s * 1.06, 5.35, 0.2], rot: [0, 0, -s * a] });
+  b.box(1, 1.7, 0.1, { c: OAK, m: L.Planks, uv: 1, pos: [-0.7, 0.9, D / 2 + 0.04] });
+  b.box(1.1, 0.8, 0.1, { c: 0x1c1510, m: L.Flat, pos: [0.75, 1.3, D / 2 + 0.03] }); b.box(1.3, 0.1, 0.5, { c: OAK, m: L.Planks, uv: 1, pos: [0.75, 0.85, D / 2 + 0.25] });
+  b.box(0.75, 2.6, 0.75, { c: DARK, m: L.Rubble, uv: 1.4, pos: [1.1, 5.7, -1] });
+  return b.build();
+}
+
 /** An open square: a covered hall on posts, stalls with striped awnings, barrels and sacks. */
 export function marketGeo() {
   const b = new PartBuilder(Rig.Static);

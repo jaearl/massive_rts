@@ -444,7 +444,7 @@ export class App {
   private close() {
     this.controls?.dispose(); this.controls = null;
     const w = this.watch;
-    if (w) { const v = w.battle.view; if (v) w.battle.grave = { piles: v.piles, time: v.time }; w.battle.view = null; const my = w.sideOf(BLUE); if (my >= 0) w.battle.captains[my].keep = w.battle.captains[my].enabled ? -1 : w.battle.sim.time; w.battle.captains[my].enabled = true; }
+    if (w) { const v = w.battle.view; if (v) w.battle.grave = { piles: v.piles, time: v.time }; w.battle.view = null; const my = w.sideOf(BLUE); if (my >= 0) { const q = w.battle.captains[my]; q.keep = q.enabled ? -1 : w.battle.sim.time; q.enabled = true; } }
     this.watch = null;
   }
 

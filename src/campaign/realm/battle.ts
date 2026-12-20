@@ -12,6 +12,7 @@ import { rng, type Terrain } from '../../core/terrain';
 import type { Piles } from '../../core/piles';
 import { fieldTerrain, groundName } from './field';
 import type { P2, Place } from './map';
+import { Need, TownPlan, townPlan } from './streets';
 import { AT_ONCE, Built, CHURCH, Harm, MARKET, Siege, WORKS } from './town';
 
 /** A battalion as the campaign knows it. */
@@ -67,6 +68,9 @@ export interface BattleSpec {
 }
 /** Where the town stands on a field whose front faces `axis`. */
 export const townOn = (axis: P2): P2 => ({ x: -axis.x * 105, z: -axis.z * 105 });
+/** How much ground each work needs, and how far from the keep it likes to be: market and church in the middle, farms on the outskirts. */
+let needs: Need[] | null = null;
+const NEEDS = () => needs ??= WORKS.map(({ type: t }) => (t === MARKET ? { like: 25, w: 10.4, d: 10.4 } : t === CHURCH ? { like: 31, w: 14, d: 7 } : t === BT.Farm ? { like: 68, w: 11, d: 11 } : { like: 44, w: 9.6, d: 9.6 }));
 /** Radius of town walls on the battlefield. */
 export const WALL_R = 95;
 
@@ -74,6 +78,7 @@ export const POP = 10000;
 /** Full battalion sizes used everywhere in the campaign. */
 export const BAT_SIZE = UNIT_STATS.map((s) => s.batSize * 2);
 
+interface P2like { l: number; f: number; }
 export interface Site { x: number; z: number; r: number; /** How high the work has got (m), for cranes. */ h?: number; }
 
 class Side {
@@ -114,14 +119,14 @@ export class Battle {
   private slots = new Map<string, number>();
   private check = 0;
   /** Townspeople about their business (visits only): they walk the streets between the house plots. */
-  private folk: { b: Builder; u: number; v: number; wait: number; site: Site | null; x: number; z: number; near: boolean; /** Fetching something from the pile of materials. */ fetch: number; /** Off on some business of their own (as a site), until then. */ till: number }[] = [];
+  private folk: { b: Builder; /** The corner they are going to, and the one before. */ n: number; was: number; wait: number; site: Site | null; x: number; z: number; near: boolean; /** Fetching something from the pile of materials. */ fetch: number; /** Off on some business of their own (as a site), until then. */ till: number }[] = [];
   /** Where something is being built or mended right now. */
   sites: Site[] = [];
   /** The besiegers' carpenters. */
   private crew: { b: Builder; from: P2; to: P2; wait: number; back: boolean }[] = [];
   private keep: Building | null = null;
   private plots: Obstacle[] = [];
-  private lots: P2[] = [];
+  private lots: (P2 & { yaw: number; node: number })[] = [];
   private works: (Building | Obstacle)[] = [];
   private towers: Building[] = [];
   /** How far out the streets are lived in, in blocks. */
@@ -158,25 +163,47 @@ export class Battle {
     this.captains = [new Captain(this, 0), new Captain(this, 1)];
   }
 
-  private street(u: number, v: number) {
-    const t = this.sim.teams[this.defender], a = (u + 0.5) * 12, b = (v + 0.5) * 12;
-    return { x: this.town!.x - t.fdz * a + t.fdx * b, z: this.town!.z + t.fdx * a + t.fdz * b };
-  }
-  /** The street corner nearest to a place. */
+  private plan!: TownPlan;
+  /** Corners of the street plan on the field, the ones in use, and the way to each job from everywhere. */
+  private corners: P2[] = [];
+  private used = new Set<number>();
+  private ways = new Map<number, Int16Array>();
+  /** The street corner nearest to a place (people live only where the town has got to). */
   private corner(p: P2) {
-    let u = 0, v = 0, bd = Infinity;
-    for (let i = -7; i < 7; i++) for (let j = -7; j < 7; j++) { const q = this.street(i, j), d = Math.hypot(q.x - p.x, q.z - p.z); if (d < bd) { bd = d; u = i; v = j; } }
-    return { u, v };
+    let k = 0, bd = Infinity;
+    for (const i of this.used) { const q = this.corners[i], d = Math.hypot(q.x - p.x, q.z - p.z); if (d < bd) { bd = d; k = i; } }
+    return k;
+  }
+  /** From every corner, the next one on the way to this one. */
+  private wayTo(goal: number) {
+    let w = this.ways.get(goal);
+    if (w) return w;
+    if (this.ways.size > 60) this.ways.clear();
+    this.ways.set(goal, w = new Int16Array(this.corners.length).fill(-1));
+    w[goal] = goal;
+    for (let q = [goal]; q.length;) { const on: number[] = []; for (const k of q) for (const j of this.plan.nodes[k].next) if (w[j] < 0 && this.used.has(j)) { w[j] = k; on.push(j); } q = on; }
+    return w;
+  }
+  /** A street has come into use, all the way back to the keep. */
+  private wear(k: number) {
+    const N = this.plan.nodes, T = this.sim.trod;
+    for (; k >= 0 && !this.used.has(k); k = N[k].up) {
+      this.used.add(k);
+      for (const j of N[k].next) if (this.used.has(j)) {
+        const p = this.corners[k], q = this.corners[j], n = Math.ceil(Math.hypot(q.x - p.x, q.z - p.z) / 1.6), r = Math.min(N[k].half, N[j].half);
+        for (let i = 0; i <= n; i++) T.push({ x: p.x + ((q.x - p.x) * i) / n, z: p.z + ((q.z - p.z) * i) / n, r, k: 1 });
+      }
+      this.ways.clear();
+    }
   }
   private stroll(dt: number) {
-    const rnd = this.sim.random, R = this.reach;
+    const rnd = this.sim.random;
     const go = (b: Builder, x: number, z: number, pace: number) => {
       const dx = x - b.x, dz = z - b.z, d = Math.hypot(dx, dz);
       if (d <= pace) return true;
       b.x += (dx / d) * pace; b.z += (dz / d) * pace; b.dx = dx / d; b.dz = dz / d; b.state = 'walk';
       return false;
     };
-    const lim = (q: number) => Math.max(-R, Math.min(R - 1, q));
     this.folk.forEach((f) => {
       const b = f.b, pace = (f.site ? 2.3 : 1.5) * dt;
       b.px = b.x; b.pz = b.z;
@@ -193,17 +220,12 @@ export class Battle {
         return;
       }
       if (f.wait > 0) { f.wait -= dt; b.state = 'idle'; return; }
-      const p = this.street(f.u, f.v);
+      const p = this.corners[f.n];
       if (!go(b, p.x, p.z, pace)) return;
       if (f.site) {
         // the next corner towards the job
-        let best = Math.hypot(p.x - f.x, p.z - f.z), bu = f.u, bv = f.v;
-        for (const [du, dv] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const u = f.u + du, v = f.v + dv, q = this.street(u, v), d = Math.hypot(q.x - f.x, q.z - f.z);
-          if (Math.abs(u + 0.5) < 8 && Math.abs(v + 0.5) < 8 && d < best - 0.01) { best = d; bu = u; bv = v; }
-        }
-        if (bu === f.u && bv === f.v) f.near = true;
-        f.u = bu; f.v = bv;
+        const to = this.wayTo(this.corner(f.site))[f.n];
+        if (to < 0 || to === f.n) f.near = true; else f.n = to;
         return;
       }
       if (rnd() < 0.25) f.wait = 2 + rnd() * 9;
@@ -212,8 +234,8 @@ export class Battle {
         const q = this.chores[Math.floor(rnd() * this.chores.length)], a = rnd() * 6.28, r = q.r * (0.75 + rnd() * 0.4);
         if (Math.hypot(q.x - b.x, q.z - b.z) < 90) { f.site = q; f.near = false; f.fetch = 0; f.x = q.x + Math.sin(a) * r; f.z = q.z + Math.cos(a) * r; f.till = this.sim.time + 25 + rnd() * 40; if (rnd() < 0.4) b.load = 3; return; }
       }
-      const k = Math.floor(rnd() * 4);
-      f.u = lim(f.u + (k === 0 ? 1 : k === 1 ? -1 : 0)); f.v = lim(f.v + (k === 2 ? 1 : k === 3 ? -1 : 0));
+      const on = this.plan.nodes[f.n].next.filter((k) => this.used.has(k) && k !== f.was), k = on.length ? on[Math.floor(rnd() * on.length)] : f.was;
+      f.was = f.n; f.n = k;
     });
     // carpenters in the siege camp carry timber to whatever is being made
     for (const q of this.crew) {
@@ -260,71 +282,61 @@ export class Battle {
 
   /** Lay out the streets: where every work and every house will stand one day. The same town always gets the same plan. */
   private planTown(plan: number) {
-    const R = this.town!, t = this.sim.teams[this.defender], r = rng(plan * 97 + 11), yaw = Math.atan2(t.fdx, t.fdz);
-    const at = (u: number, v: number) => ({ x: R.x - t.fdz * u * 12 + t.fdx * v * 12, z: R.z + t.fdx * u * 12 + t.fdz * v * 12 });
-    const cells: { u: number; v: number; d: number; used: boolean }[] = [];
-    for (let u = -7; u <= 7; u++) for (let v = -7; v <= 4; v++) {
-      const d = Math.hypot(u, v);
-      if (d > 1.9 && d < 6.6 && (u !== 0 || v < 0)) cells.push({ u, v, d, used: false }); // the street from the gate to the keep stays open
-    }
-    for (const w of WORKS) {
-      // the market and the church near the middle, farms on the outskirts
-      const like = w.type === MARKET ? 2.2 : w.type === CHURCH ? 2.9 : w.type === BT.Farm ? 5 : 3.7;
-      let best = cells[0], bs = Infinity;
-      for (const q of cells) if (!q.used) { const s = Math.abs(q.d - like) + r() * 0.9; if (s < bs) { bs = s; best = q; } }
-      best.used = true;
-      this.lots.push(at(best.u, best.v));
-    }
-    const spots: { o: Obstacle; d: number }[] = [];
-    for (const q of cells) if (!q.used) for (const [a, b, k] of [[-2.6, -2.6, 0], [2.7, -2.2, 1], [-2.2, 2.7, 1], [2.6, 2.6, 0]]) {
-      const u = q.u + (a + r() * 0.8) / 12, v = q.v + (b + r() * 0.8) / 12, turn = r() < 0.5 ? Math.PI : 0, p = at(u, v);
-      if (r() < 0.13) { const n = this.yards.length; this.yards.push({ o: { ...p, radius: 0, yaw: yaw + k * Math.PI / 2, kind: n % 5 === 1 ? WELL : n % 2 ? PEN : GARDEN, built: 1, hp: 1, fire: 0, tough: 90 }, d: Math.hypot(u, v) + 1 }); continue; } // a yard here and there
-      spots.push({ o: { ...p, radius: 1.9, yaw: yaw + k * Math.PI / 2 + turn + (r() - 0.5) * 0.16, kind: COTTAGE, built: 0, hp: 1, fire: 0, tough: TOUGH[COTTAGE] }, d: Math.hypot(u, v) + r() * 1.3 });
-    }
-    this.plots = spots.sort((p, q) => p.d - q.d).map((q) => q.o);
-    this.far = spots.map((q) => q.d);
-    this.yards.sort((p, q) => p.d - q.d);
+    const R = this.town!, t = this.sim.teams[this.defender], P = this.plan = townPlan(plan, NEEDS());
+    const at = (o: P2like) => ({ x: R.x - t.fdz * o.l + t.fdx * o.f, z: R.z + t.fdx * o.l + t.fdz * o.f });
+    const yaw = (face: number) => { const l = Math.sin(face), f = Math.cos(face); return Math.atan2(-t.fdz * l + t.fdx * f, t.fdx * l + t.fdz * f); };
+    this.corners = P.nodes.map(at);
+    this.lots = P.works.map((o) => ({ ...at(o), yaw: yaw(o.face), node: o.node }));
+    this.plots = P.houses.map((o) => ({ ...at(o), radius: o.look === 1 ? 2.3 : 1.8, yaw: yaw(o.face), kind: COTTAGE, look: o.look, built: 0, hp: 1, fire: 0, tough: TOUGH[COTTAGE] }));
+    this.yards = P.yards.map((o, k) => ({ ...at(o), radius: 0, yaw: yaw(o.face), kind: o.well ? WELL : k % 3 === 1 ? PEN : GARDEN, built: 1, hp: 1, fire: 0, tough: 90 }));
+    // the square round the keep, and the road in through the main gate
+    this.sim.trod = [{ ...R, r: 11, k: 0.9 }];
+    for (const k of P.nodes.keys()) if (Math.hypot(P.nodes[k].l, P.nodes[k].f) < 16 || (P.nodes[k].f > 88 && Math.abs(P.nodes[k].l) < 4)) this.wear(k);
   }
 
   private begun = 0;
-  /** Gardens, wells and pens between the houses; how far out each house stands. */
-  private yards: { o: Obstacle; d: number }[] = [];
-  private far: number[] = [];
-  private used = 0;
+  /** Gardens, wells and pens between the houses. */
+  private yards: Obstacle[] = [];
+  private fenced = 0;
   /** Bring what stands on the field in line with how far the town has come. Called again and again while somebody looks on. */
   develop(g: Built) {
     const w = this.sim, t = w.teams[this.defender], R = this.town!, sites: Site[] = [];
     const part = (v: number) => Math.max(0, Math.min(1, v)), harm = g.harm ?? {}, busy = new Set(g.mending ?? []);
-    const yaw = Math.atan2(t.fdx, t.fdz);
     // houses, from the middle outwards; later the oldest ones are rebuilt bigger
     for (let k = 0; k < this.plots.length && k < g.homes; k++) {
-      const o = this.plots[k], up = part((g.homes - 90 - k * 1.5) / 4);
-      if (k >= this.begun) { w.obstacles.push(o); this.begun = k + 1; this.reach = Math.max(this.reach, Math.min(6, Math.ceil(Math.hypot(o.x - R.x, o.z - R.z) / 12))); }
+      const o = this.plots[k], up = part((g.homes - 90 - k * 1.5 - ((k * 0.618) % 1) * 34) / 4); // some can afford it sooner than others
+      if (k >= this.begun) {
+        w.obstacles.push(o); this.begun = k + 1; this.reach = Math.max(this.reach, Math.min(7, Math.ceil(Math.hypot(o.x - R.x, o.z - R.z) / 12)));
+        this.wear(this.plan.houses[k].node);
+        w.trod.push({ x: o.x + Math.sin(o.yaw) * 1.8, z: o.z + Math.cos(o.yaw) * 1.8, r: 1.7, k: 0.8 });
+      }
       o.kind = up > 0 ? TOWNHOUSE : COTTAGE;
       o.built = up > 0 ? up : part((g.homes - k) / AT_ONCE);
       o.tough = TOUGH[o.kind];
       const q = this.hurt(o, harm['h' + k], busy.has('h' + k));
       if (o.built < 1 || q) sites.push({ x: o.x, z: o.z, r: 3.1 });
     }
-    for (; this.used < this.yards.length && this.begun && this.yards[this.used].d < this.far[this.begun - 1]; this.used++) { const o = this.yards[this.used].o; w.obstacles.push(o); this.chores.push({ x: o.x, z: o.z, r: o.kind === WELL ? 1.7 : 1.4 }); }
+    for (; this.fenced < this.yards.length && this.begun && this.plan.yards[this.fenced].cost < this.plan.houses[this.begun - 1].cost; this.fenced++) { const o = this.yards[this.fenced]; w.obstacles.push(o); this.chores.push({ x: o.x, z: o.z, r: o.kind === WELL ? 1.7 : 1.4 }); }
     // works
     for (let k = 0; k < g.works; k++) {
       const type = WORKS[k].type, p = this.lots[k], done = part(g.works - k);
       let b = this.works[k];
       if (!b) {
-        if (type < 0) { b = { x: p.x, z: p.z, radius: 4, yaw: type === CHURCH ? yaw + Math.PI / 2 : yaw, kind: type === MARKET ? MARKETPLACE : CHAPEL, built: 0, hp: 1, fire: 0, tough: TOUGH[type === MARKET ? MARKETPLACE : CHAPEL] }; w.obstacles.push(b); }
-        else { b = w.placeBuilding(t, type, -1, t.bases[0]); b.x = p.x; b.z = p.z; b.maxHp *= 2.5; b.hp = b.maxHp; }
+        if (type < 0) { b = { x: p.x, z: p.z, radius: 4, yaw: p.yaw, kind: type === MARKET ? MARKETPLACE : CHAPEL, built: 0, hp: 1, fire: 0, tough: TOUGH[type === MARKET ? MARKETPLACE : CHAPEL] }; w.obstacles.push(b); }
+        else { b = w.placeBuilding(t, type, -1, t.bases[0]); b.x = p.x; b.z = p.z; b.fx = Math.sin(p.yaw); b.fz = Math.cos(p.yaw); b.maxHp *= 2.5; b.hp = b.maxHp; }
         this.works[k] = b;
-        if (type === BT.Farm || type === MARKET) this.chores.push({ ...p, r: type === MARKET ? 5.4 : 5 });
+        this.wear(p.node);
+        w.trod.push({ x: p.x, z: p.z, r: type === MARKET ? 6.5 : type === BT.Farm ? 3 : 4.6, k: type === BT.Farm ? 0.5 : 0.9 });
+        if (type === BT.Farm || type === MARKET) this.chores.push({ x: p.x, z: p.z, r: type === MARKET ? 5.4 : 5 });
       }
       let q = false;
       if ('built' in b) { b.built = done; q = this.hurt(b, harm['w' + k], busy.has('w' + k)); } else { b.progress = done; q = this.hurt(b, harm['w' + k], busy.has('w' + k)); }
-      if (done < 1 || q) sites.push({ ...p, r: 5.2, h: 5 });
+      if (done < 1 || q) sites.push({ x: p.x, z: p.z, r: 5.2, h: 5 });
     }
     // walls, piece by piece
     if (g.wall > 0) {
       const first = !w.ring, ring = w.ring ?? w.raiseWalls(t.id, R.x, R.z, WALL_R, t.fdx, t.fdz), n = g.wall * WALL_PARTS;
-      if (first) { ring.open = !!this.spec.visit && !this.spec.siege; ring.gaps = ring.breaches = WALL_PARTS; for (const q of ring.parts) q.alive = false; }
+      if (first) { for (const k of this.plan.nodes.keys()) if (this.plan.nodes[k].next.length === 1) this.wear(k); ring.open = !!this.spec.visit && !this.spec.siege; ring.gaps = ring.breaches = WALL_PARTS; for (const q of ring.parts) q.alive = false; }
       for (let i = 0; i < WALL_PARTS; i++) {
         // two crews at a time
         const k = WallRing.nth(i), done = part(n / 2 - Math.floor(i / 2) + 1e-9), q = ring.parts[k];
@@ -360,8 +372,8 @@ export class Battle {
     const first = !this.folk.length;
     const people = Math.min(110, Math.round(14 + g.pop / 70));
     while (this.folk.length < people) {
-      const u = Math.floor(w.random() * this.reach * 2) - this.reach, v = Math.floor(w.random() * this.reach * 2) - this.reach, p = this.street(u, v);
-      this.folk.push({ b: new Builder(this.folk.length, this.defender, 0, p.x, p.z), u, v, wait: w.random() * 6, site: null, x: 0, z: 0, near: false, fetch: 0, till: 0 });
+      const n = [...this.used][Math.floor(w.random() * this.used.size)], p = this.corners[n];
+      this.folk.push({ b: new Builder(this.folk.length, this.defender, 0, p.x, p.z), n, was: n, wait: w.random() * 6, site: null, x: 0, z: 0, near: false, fetch: 0, till: 0 });
       if (this.folk.length % 11 === 5) this.folk[this.folk.length - 1].b.load = 2; // carters
     }
     // three to a site: whoever is nearest and free takes the job, and keeps it until it is done
@@ -376,7 +388,7 @@ export class Battle {
       // already at work when somebody comes to look; and along the wall it is a short walk to the next stretch
       if (first) { best.b.x = best.b.px = best.x; best.b.z = best.b.pz = best.z; }
       best.near = first || (bd < 34 && Math.hypot(q.x - R.x, q.z - R.z) > WALL_R - 8 && Math.hypot(best.b.x - R.x, best.b.z - R.z) > WALL_R - 14);
-      if (best.near) { const p = this.corner(q); best.u = p.u; best.v = p.v; }
+      if (best.near) best.n = this.corner(q);
     }
   }
   /** Put the damage on a thing; true while somebody works on it. */
@@ -484,7 +496,7 @@ export class Battle {
     }
     if (home && initial) {
       // town defenders stand before the gate, relief armies a little to the side of the garrison
-      const o = this.spec.visit ?? this.spec.forces[1 - side][0].from, at = this.spec.visit && !this.spec.siege, r = garrison ? 62 : w.ring ? (at ? 150 : 46) : 84, sd = garrison ? 0 : w.ring && !at ? 24 : 40;
+      const o = this.spec.visit ?? this.spec.forces[1 - side][0].from, at = this.spec.visit && !this.spec.siege, r = garrison ? (at ? Math.max(62, Math.min(104, this.reach * 12 + 10)) : 62) : w.ring ? (at ? 150 : 46) : 84, sd = garrison ? 0 : w.ring && !at ? 24 : 40;
       x = this.town!.x + o.x * r - o.z * sd; z = this.town!.z + o.z * r + o.x * sd;
     } else {
       const r = this.spec.siege ? 50 : this.spec.visit ? (this.spec.march ? -190 : 0) : initial ? (this.town ? 120 : 88) : HALF - 42;

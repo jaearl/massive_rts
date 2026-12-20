@@ -276,6 +276,8 @@ export interface Obstacle {
   team?: number;
   /** Being rebuilt from rubble, or patched up, this far (the renderer's business). */
   mend?: number;
+  /** Which of the models for its kind. */
+  look?: number;
 }
 
 export class Builder {
@@ -344,6 +346,8 @@ export class Sim {
   /** Whose town stands here (-1: nobody's), and where crews are at work (for the renderer). */
   townTeam = -1;
   crews: { x: number; z: number; r: number; h?: number }[] = [];
+  /** Ground worn bare by feet and wheels: how wide and how badly (for the renderer). */
+  trod: { x: number; z: number; r: number; k: number }[] = [];
   docked = 0;
   /** Missiles on their way to houses; what collapsed and what else happened since somebody last looked. */
   thrown: { t: number; o: Obstacle; dmg: number; fire: number }[] = [];
