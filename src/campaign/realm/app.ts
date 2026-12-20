@@ -12,7 +12,8 @@ import type { RTSCamera } from '../../ui/camera';
 import { el } from '../../ui/hud';
 import { Battle, seat } from './battle';
 import { BattleScene } from './battleScene';
-import { Army, BattleSite, Campaign, Town, newUnit } from './campaign';
+import { Army, BattleSite, Campaign, Town } from './campaign';
+import { newUnit } from './town';
 import { BLUE, NEUTRAL, P2, RH, RW } from './map';
 import { MapView, mapDist, mapZoom } from './mapView';
 import type { Lens, Rate, TimePolicy } from './time';
@@ -96,7 +97,7 @@ export class App {
   load() {
     const units = Array.from({ length: UNIT_TYPE_COUNT }, (_, t) => newUnit(t, 0.4));
     const b = new Battle({
-      id: -1, seed: 5, place: this.campaign.realm.place(290, 455), title: '', defender: 1, towers: 3, assault: true, walls: true,
+      id: -1, seed: 5, place: this.campaign.realm.place(290, 455), title: '', defender: 1, assault: true, built: { homes: 110, works: 10.5, towers: 3, towerWork: 0.5, wall: 0.8, pop: 5000 },
       forces: [[{ id: 0, name: '', units, from: { x: 1, z: 0 } }], [{ id: 1, name: '', units, from: { x: -1, z: 0 } }]],
     });
     const v = new Soldiers(b.sim);
@@ -412,7 +413,7 @@ export class App {
     if (!w.town && !a) { this.leave(); return; }
     const s = c.site(w.town ? w.town.battle : a!.battle);
     if (s) { this.ui.hint(`${s.title}!`); this.enter(s); return; }
-    if (!a) { w.battle.levy(w.town!.called); return; }
+    if (!a) { w.battle.develop(w.town!); w.battle.encamp(c.camps(w.town!)); w.armies[0] = c.resting(w.town!).map((q) => q.id); return; }
     const v = w.battle.spec.visit!, gone = this.march && this.march.x * v.x + this.march.z * v.z > 205;
     if ((a.state !== 'idle') !== !!w.battle.spec.march || gone) this.enter(a); // set off, arrived, or marched out of this country
   }

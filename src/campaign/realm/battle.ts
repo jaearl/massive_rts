@@ -1,15 +1,16 @@
 // One battle: a battlefield cut to fit its place, the real battalion simulation, a captain per side, routs and retreats.
 // Runs headless; a watched battle also drives the visual Soldiers.
 import { BT, HALF, RANK_KILLS, TICK, UNIT_STATS, UT } from '../../core/config';
-import { Battalion, Builder, Sim, planLine } from '../../core/sim';
-import { WALL_PARTS } from '../../core/walls';
+import { Battalion, Builder, Building, Obstacle, Sim, planLine } from '../../core/sim';
+import { WALL_PARTS, WallRing } from '../../core/walls';
 import type { Soldiers } from '../../core/soldiers';
 import { LineSink, centroid, formArmy } from '../../core/tactics';
 import { Captain } from './captain';
-import type { Terrain } from '../../core/terrain';
+import { rng, type Terrain } from '../../core/terrain';
 import type { Piles } from '../../core/piles';
 import { fieldTerrain, groundName } from './field';
 import type { P2, Place } from './map';
+import { AT_ONCE, Built, CHURCH, MARKET, WORKS } from './town';
 
 /** A battalion as the campaign knows it. */
 export interface Unit { type: number; count: number; kills: number; rank: number; }
@@ -23,23 +24,28 @@ export interface Force {
   from: P2;
 }
 export const GARRISON = -1;
+/** Battalions trained in a town and waiting there for an army. */
+export const MUSTER = -100;
+/** A group of battalions at rest by a visited town: an army, or the MUSTER. */
+export interface Camp { id: number; units: Unit[]; }
+/** What an obstacle is. */
+export const COTTAGE = 0, TOWNHOUSE = 1, MARKETPLACE = 2, CHAPEL = 3;
+interface Shown { b: Battalion; u: Unit; camp: number; x: number; z: number; leaving: '' | 'home' | 'off'; }
 
 export interface BattleSpec {
   id: number; seed: number; place: Place; title: string;
   /** Which side (0/1) defends. */
   defender: number;
-  towers: number;
   /** A town is being assaulted. */
   assault: boolean;
   forces: [Force[], Force[]];
-  /** The town has walls. */
-  walls?: boolean;
   /** Nobody is fighting: somebody came down to look at a town or an army. The town's gate faces this way. */
   visit?: P2;
   /** The army being visited is on the march (across the field, along `visit`). */
   march?: boolean;
-  /** Townspeople (how many houses there are). */
-  people?: number;
+  /** The town as it stands, and which town it is (every town keeps its own street plan). */
+  built?: Built;
+  plan?: number;
   /** The ground, if it has been made already. */
   terrain?: Terrain;
 }
@@ -51,6 +57,8 @@ export const WALL_R = 95;
 export const POP = 10000;
 /** Full battalion sizes used everywhere in the campaign. */
 export const BAT_SIZE = UNIT_STATS.map((s) => s.batSize * 2);
+
+interface Site { x: number; z: number; r: number; }
 
 class Side {
   /** Strength and men that ever took part. */
@@ -87,7 +95,15 @@ export class Battle {
   private slots = new Map<string, number>();
   private check = 0;
   /** Townspeople about their business (visits only): they walk the streets between the house plots. */
-  private folk: { b: Builder; u: number; v: number; wait: number }[] = [];
+  private folk: { b: Builder; u: number; v: number; wait: number; site: Site | null; x: number; z: number; near: boolean }[] = [];
+  /** Where something is being built right now. */
+  private sites: Site[] = [];
+  private plots: Obstacle[] = [];
+  private lots: P2[] = [];
+  private works: (Building | Obstacle)[] = [];
+  private towers: Building[] = [];
+  /** How far out the streets are lived in, in blocks. */
+  private reach = 3;
   /** Things to tell the player ("The garrison breaks!"). */
   news: { text: string; side: number; arrival: boolean }[] = [];
 
@@ -102,31 +118,62 @@ export class Battle {
     const w = this.sim = new Sim({ popCap: POP, seed: spec.seed, terrain, bases });
     w.econ = false;
     w.builders.length = 0;
-    if (this.town) { this.buildTown(spec.towers, !!spec.walls); this.buildHouses(spec.people ?? 1500); }
+    if (this.town) {
+      this.planTown(spec.plan ?? 99);
+      this.develop(spec.built ?? { homes: 20, works: 2, towers: 1, towerWork: 0, wall: 0, pop: 1000 });
+      // prepared ground, stakes and parapets: defenders are harder to hurt, in a fortress most of all
+      const t = w.teams[this.defender];
+      for (let k = 0; k < t.mods.hp.length; k++) { t.mods.hp[k] = 1.12 + this.towers.length * 0.035; t.mods.arrowTaken[k] = 0.7; }
+      if (w.ring && w.ring.gaps < WALL_PARTS / 2) t.mods.range[UT.Archer] = 1.25; // shooting down from the parapet
+    }
     for (let s = 0; s < 2; s++) for (const f of spec.forces[s]) this.deploy(f, s, true);
     this.captains = [new Captain(this, 0), new Captain(this, 1)];
-    if (spec.visit && this.town) for (let i = 0; i < 46; i++) {
-      const u = Math.floor(w.random() * 10) - 5, v = Math.floor(w.random() * 10) - 5, p = this.street(u, v);
-      this.folk.push({ b: new Builder(i, this.defender, 0, p.x, p.z), u, v, wait: w.random() * 6 });
-    }
   }
 
   private street(u: number, v: number) {
     const t = this.sim.teams[this.defender], a = (u + 0.5) * 12, b = (v + 0.5) * 12;
     return { x: this.town!.x - t.fdz * a + t.fdx * b, z: this.town!.z + t.fdx * a + t.fdz * b };
   }
+  /** The street corner nearest to a place. */
+  private corner(p: P2) {
+    let u = 0, v = 0, bd = Infinity;
+    for (let i = -7; i < 7; i++) for (let j = -7; j < 7; j++) { const q = this.street(i, j), d = Math.hypot(q.x - p.x, q.z - p.z); if (d < bd) { bd = d; u = i; v = j; } }
+    return { u, v };
+  }
   private stroll(dt: number) {
-    const rnd = this.sim.random;
-    for (const f of this.folk) {
-      const b = f.b;
+    const rnd = this.sim.random, R = this.reach;
+    const go = (b: Builder, x: number, z: number, pace: number) => {
+      const dx = x - b.x, dz = z - b.z, d = Math.hypot(dx, dz);
+      if (d <= pace) return true;
+      b.x += (dx / d) * pace; b.z += (dz / d) * pace; b.dx = dx / d; b.dz = dz / d; b.state = 'walk';
+      return false;
+    };
+    const lim = (q: number) => Math.max(-R, Math.min(R - 1, q));
+    this.folk.forEach((f) => {
+      const b = f.b, pace = (f.site ? 2.3 : 1.5) * dt;
       b.px = b.x; b.pz = b.z;
-      if (f.wait > 0) { f.wait -= dt; b.state = 'idle'; continue; }
-      const p = this.street(f.u, f.v), dx = p.x - b.x, dz = p.z - b.z, d = Math.hypot(dx, dz), s = 1.5 * dt;
-      if (d > s) { b.x += (dx / d) * s; b.z += (dz / d) * s; b.dx = dx / d; b.dz = dz / d; b.state = 'walk'; continue; }
+      if (f.near) {
+        if (go(b, f.x, f.z, pace)) { b.state = 'build'; const dx = f.site!.x - b.x, dz = f.site!.z - b.z, d = Math.hypot(dx, dz) || 1; b.dx = dx / d; b.dz = dz / d; }
+        return;
+      }
+      if (f.wait > 0) { f.wait -= dt; b.state = 'idle'; return; }
+      const p = this.street(f.u, f.v);
+      if (!go(b, p.x, p.z, pace)) return;
+      if (f.site) {
+        // the next corner towards the job
+        let best = Math.hypot(p.x - f.x, p.z - f.z), bu = f.u, bv = f.v;
+        for (const [du, dv] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const u = f.u + du, v = f.v + dv, q = this.street(u, v), d = Math.hypot(q.x - f.x, q.z - f.z);
+          if (Math.abs(u + 0.5) < 8 && Math.abs(v + 0.5) < 8 && d < best - 0.01) { best = d; bu = u; bv = v; }
+        }
+        if (bu === f.u && bv === f.v) f.near = true;
+        f.u = bu; f.v = bv;
+        return;
+      }
       if (rnd() < 0.25) f.wait = 2 + rnd() * 9;
-      const k = Math.floor(rnd() * 4), lim = (q: number) => Math.max(-5, Math.min(4, q));
+      const k = Math.floor(rnd() * 4);
       f.u = lim(f.u + (k === 0 ? 1 : k === 1 ? -1 : 0)); f.v = lim(f.v + (k === 2 ? 1 : k === 3 ? -1 : 0));
-    }
+    });
     this.sim.builders = this.folk.map((f) => f.b);
   }
 
@@ -138,55 +185,119 @@ export class Battle {
     line(bats.filter((b) => b.type === UT.Cav || b.type === UT.Siege), -62, 120);
   }
 
-  private buildTown(towers: number, walls: boolean) {
-    const w = this.sim, t = w.teams[this.defender];
-    const kinds = [BT.Farm, BT.Barracks, BT.PikeHall, BT.Farm, BT.Range, BT.Stable, BT.Farm, BT.Workshop];
-    // prepared ground, stakes and parapets: defenders are harder to hurt, in a fortress most of all
-    const works = 1.12 + towers * 0.035;
-    for (let k = 0; k < t.mods.hp.length; k++) { t.mods.hp[k] = works; t.mods.arrowTaken[k] = 0.7; }
-    let placed = 0, tw = 0;
-    if (walls) {
-      const ring = w.raiseWalls(t.id, this.town!.x, this.town!.z, WALL_R, t.fdx, t.fdz);
-      ring.open = !!this.spec.visit;
-      t.mods.range[UT.Archer] = 1.25; // shooting down from the parapet
-      // towers stand in the wall, flanking the main gate first
-      for (let k = 0; k < towers; k++) {
-        const a = ring.angleOf((k % 2 ? -1 : 1) * (Math.floor(k / 2) * 2 + 1.5)), p = ring.point(a, WALL_R + 0.5);
-        const b = w.placeBuilding(t, BT.Tower, -1, t.bases[0]);
-        b.x = p.x; b.z = p.z; b.progress = 1; b.hp = b.maxHp;
-      }
-      tw = WALL_PARTS;
+  /** Lay out the streets: where every work and every house will stand one day. The same town always gets the same plan. */
+  private planTown(plan: number) {
+    const R = this.town!, t = this.sim.teams[this.defender], r = rng(plan * 97 + 11), yaw = Math.atan2(t.fdx, t.fdz);
+    const at = (u: number, v: number) => ({ x: R.x - t.fdz * u * 12 + t.fdx * v * 12, z: R.z + t.fdx * u * 12 + t.fdz * v * 12 });
+    const cells: { u: number; v: number; d: number; used: boolean }[] = [];
+    for (let u = -7; u <= 7; u++) for (let v = -7; v <= 4; v++) {
+      const d = Math.hypot(u, v);
+      if (d > 1.9 && d < 6.6 && (u !== 0 || v < 0)) cells.push({ u, v, d, used: false }); // the street from the gate to the keep stays open
     }
-    t.layout.forEach((sl, i) => {
-      let type = -1;
-      if (sl.kind === 'tower') { if (tw < towers) { type = BT.Tower; tw++; } }
-      else if (placed < 16 && sl.d < 4.7) type = kinds[placed++ % kinds.length];
-      if (type < 0) return;
-      const b = w.placeBuilding(t, type, i, t.bases[0]);
-      b.progress = 1; b.hp = b.maxHp;
-    });
+    for (const w of WORKS) {
+      // the market and the church near the middle, farms on the outskirts
+      const like = w.type === MARKET ? 2.2 : w.type === CHURCH ? 2.9 : w.type === BT.Farm ? 5 : 3.7;
+      let best = cells[0], bs = Infinity;
+      for (const q of cells) if (!q.used) { const s = Math.abs(q.d - like) + r() * 0.9; if (s < bs) { bs = s; best = q; } }
+      best.used = true;
+      this.lots.push(at(best.u, best.v));
+    }
+    const spots: { o: Obstacle; d: number }[] = [];
+    for (const q of cells) if (!q.used) for (const [a, b, k] of [[-2.6, -2.6, 0], [2.7, -2.2, 1], [-2.2, 2.7, 1], [2.6, 2.6, 0]]) {
+      const u = q.u + (a + r() * 0.8) / 12, v = q.v + (b + r() * 0.8) / 12, turn = r() < 0.5 ? Math.PI : 0, p = at(u, v);
+      if (r() < 0.1) continue; // a yard here and there
+      spots.push({ o: { ...p, radius: 1.9, yaw: yaw + k * Math.PI / 2 + turn + (r() - 0.5) * 0.16, kind: COTTAGE, built: 0 }, d: Math.hypot(u, v) + r() * 1.3 });
+    }
+    this.plots = spots.sort((p, q) => p.d - q.d).map((q) => q.o);
   }
 
-  /** Cottages on the plots the base leaves free, along the streets, from the middle outwards. */
-  private buildHouses(people: number) {
-    const w = this.sim, t = w.teams[this.defender], R = this.town!, want = Math.min(130, Math.round(people / 70));
-    const plots: { u: number; v: number; d: number }[] = [];
-    for (let u = -5; u <= 5; u++) for (let v = -5; v <= 5; v++) {
-      const d = Math.hypot(u, v);
-      if (d < 1.9 || d > 5.05 || (u === 0 && v > 0)) continue; // the street from the gate to the keep stays open
-      const x = R.x - t.fdz * u * 12 + t.fdx * v * 12, z = R.z + t.fdx * u * 12 + t.fdz * v * 12;
-      if (w.buildings.some((b) => b.type < BT.Wall && Math.hypot(b.x - x, b.z - z) < 7)) continue;
-      plots.push({ u, v, d: d + w.random() * 0.9 });
-    }
-    plots.sort((a, b) => a.d - b.d);
+  private begun = 0;
+  /** Bring what stands on the field in line with how far the town has come. Called again and again while somebody looks on. */
+  develop(g: Built) {
+    const w = this.sim, t = w.teams[this.defender], R = this.town!, sites: Site[] = [];
+    const part = (v: number) => Math.max(0, Math.min(1, v));
     const yaw = Math.atan2(t.fdx, t.fdz);
-    for (const p of plots) for (const [a, b, r] of [[-2.6, -2.6, 0], [2.7, -2.2, 1], [-2.2, 2.7, 1], [2.6, 2.6, 0]]) {
-      if (w.obstacles.length >= want) return;
-      if (w.random() < 0.12) continue; // a yard here and there
-      const u = p.u * 12 + a + w.random() * 0.8, v = p.v * 12 + b + w.random() * 0.8;
-      w.obstacles.push({ x: R.x - t.fdz * u + t.fdx * v, z: R.z + t.fdx * u + t.fdz * v, radius: 1.9, yaw: yaw + r * Math.PI / 2 + (w.random() < 0.5 ? Math.PI : 0) + (w.random() - 0.5) * 0.16 });
+    // houses, from the middle outwards; later the oldest ones are rebuilt bigger
+    for (let k = 0; k < this.plots.length && k < g.homes; k++) {
+      const o = this.plots[k], up = part((g.homes - 90 - k * 1.5) / 4);
+      if (k >= this.begun) { w.obstacles.push(o); this.begun = k + 1; this.reach = Math.max(this.reach, Math.min(6, Math.ceil(Math.hypot(o.x - R.x, o.z - R.z) / 12))); }
+      o.kind = up > 0 ? TOWNHOUSE : COTTAGE;
+      o.built = up > 0 ? up : part((g.homes - k) / AT_ONCE);
+      if (o.built < 1) sites.push({ x: o.x, z: o.z, r: 3.1 });
+    }
+    // works
+    for (let k = 0; k < g.works; k++) {
+      const type = WORKS[k].type, p = this.lots[k], done = part(g.works - k);
+      let b = this.works[k];
+      if (!b) {
+        if (type < 0) { b = { x: p.x, z: p.z, radius: 4, yaw: type === CHURCH ? yaw + Math.PI / 2 : yaw, kind: type === MARKET ? MARKETPLACE : CHAPEL, built: 0 }; w.obstacles.push(b); }
+        else { b = w.placeBuilding(t, type, -1, t.bases[0]); b.x = p.x; b.z = p.z; b.hp = b.maxHp; }
+        this.works[k] = b;
+      }
+      if ('built' in b) b.built = done; else b.progress = done;
+      if (done < 1) sites.push({ ...p, r: 5.2 });
+    }
+    // walls, piece by piece
+    if (g.wall > 0) {
+      const first = !w.ring, ring = w.ring ?? w.raiseWalls(t.id, R.x, R.z, WALL_R, t.fdx, t.fdz), n = g.wall * WALL_PARTS;
+      if (first) { ring.open = !!this.spec.visit; ring.gaps = ring.breaches = WALL_PARTS; for (const q of ring.parts) q.alive = false; }
+      for (let i = 0; i < WALL_PARTS; i++) {
+        // two crews at a time
+        const k = WallRing.nth(i), done = part(n / 2 - Math.floor(i / 2) + 1e-9), q = ring.parts[k];
+        if (ring.raised[k] === 1) continue;
+        ring.raised[k] = done;
+        if (done >= 1) { q.alive = true; ring.gaps--; ring.breaches--; } else if (done > 0) { const a = ring.angleOf(k); for (const l of [-4, 4]) sites.push({ ...ring.point(a, WALL_R - 1, l), r: 2.4 }); }
+      }
+    }
+    // towers flank the main gate first; the wall will run through them
+    for (let k = 0; k < g.towers + (g.towerWork > 0 ? 1 : 0); k++) {
+      let b = this.towers[k];
+      if (!b) {
+        const a = (k % 2 ? -1 : 1) * (Math.floor(k / 2) * 2 + 1.5) * ((Math.PI * 2) / WALL_PARTS), c = Math.cos(a) * (WALL_R + 0.5), q = Math.sin(a) * (WALL_R + 0.5);
+        b = this.towers[k] = w.placeBuilding(t, BT.Tower, -1, t.bases[0]);
+        b.x = R.x + t.fdx * c - t.fdz * q; b.z = R.z + t.fdz * c + t.fdx * q; b.hp = b.maxHp;
+      }
+      b.progress = k < g.towers ? 1 : g.towerWork;
+      if (!b.done) sites.push({ x: b.x, z: b.z, r: 3.6 });
+    }
+    // crews stay at a site for as long as it is the same one
+    this.sites = sites.map((q) => this.sites.find((o) => o.x === q.x && o.z === q.z) ?? q);
+    if (!this.spec.visit) return;
+    const first = !this.folk.length;
+    const people = Math.min(110, Math.round(14 + g.pop / 70));
+    while (this.folk.length < people) {
+      const u = Math.floor(w.random() * this.reach * 2) - this.reach, v = Math.floor(w.random() * this.reach * 2) - this.reach, p = this.street(u, v);
+      this.folk.push({ b: new Builder(this.folk.length, this.defender, 0, p.x, p.z), u, v, wait: w.random() * 6, site: null, x: 0, z: 0, near: false });
+    }
+    // three to a site: whoever is nearest and free takes the job, and keeps it until it is done
+    for (const f of this.folk) if (f.site && !this.sites.includes(f.site)) { f.site = null; f.near = false; f.wait = 0; }
+    let free = Math.floor(this.folk.length * 0.8) - this.folk.filter((f) => f.site).length;
+    for (const q of this.sites) for (let have = this.folk.filter((f) => f.site === q).length; have < 3 && free > 0; have++, free--) {
+      let best = null, bd = Infinity;
+      for (const f of this.folk) if (!f.site) { const d = Math.hypot(f.b.x - q.x, f.b.z - q.z); if (d < bd) { bd = d; best = f; } }
+      if (!best) break;
+      const a = have * 2.1 + q.x;
+      best.site = q; best.near = false; best.wait = 0; best.x = q.x + Math.sin(a) * q.r; best.z = q.z + Math.cos(a) * q.r;
+      // already at work when somebody comes to look; and along the wall it is a short walk to the next stretch
+      if (first) { best.b.x = best.b.px = best.x; best.b.z = best.b.pz = best.z; }
+      best.near = first || (bd < 34 && Math.hypot(q.x - R.x, q.z - R.z) > WALL_R - 8 && Math.hypot(best.b.x - R.x, best.b.z - R.z) > WALL_R - 14);
+      if (best.near) { const p = this.corner(q); best.u = p.u; best.v = p.v; }
     }
   }
+  /** Works destroyed in this battle. */
+  get burnt() { return this.works.filter((b) => 'alive' in b && !b.alive).length; }
+
+  /** Put battalions straight into a line, ready formed. */
+  private stand: LineSink = (bs, x0, z0, x1, z1) => {
+    const clamp = (v: number) => Math.max(-HALF + 4, Math.min(HALF - 4, v));
+    for (const p of planLine(bs, x0, z0, x1, z1)) {
+      const b = p.b;
+      b.ax = b.tx = b.ox = b.cx = clamp(p.x);
+      b.az = b.tz = b.oz = b.cz = clamp(p.z);
+      b.dx = b.odx = p.fx; b.dz = b.odz = p.fz;
+      b.width = p.width; b.mode = 'idle';
+    }
+  };
 
   /** Put a force on the field: in line at the start, or marching on at the edge it comes from. */
   deploy(f: Force, side: number, initial: boolean) {
@@ -204,15 +315,7 @@ export class Battle {
     S.forces.push({ ...f, units: [] });
     if (!bats.length) return;
     const d = f.from;
-    const stand: LineSink = (bs, x0, z0, x1, z1) => {
-      for (const p of planLine(bs, x0, z0, x1, z1)) {
-        const b = p.b;
-        b.ax = b.tx = b.ox = b.cx = clamp(p.x);
-        b.az = b.tz = b.oz = b.cz = clamp(p.z);
-        b.dx = b.odx = p.fx; b.dz = b.odz = p.fz;
-        b.width = p.width; b.mode = 'idle';
-      }
-    };
+    const stand = this.stand;
     const clamp = (v: number) => Math.max(-HALF + 4, Math.min(HALF - 4, v));
     // several forces on one road line up beside each other
     const key = `${side}:${Math.round(Math.atan2(d.z, d.x) * 1.3)}`, k = this.slots.get(key) ?? 0;
@@ -248,55 +351,98 @@ export class Battle {
     }
   }
 
-  /** Levies on show in a visited town, in the order they were called up. */
-  private levies: { b: Battalion; u: Unit; x: number; z: number; home: boolean }[] = [];
+  /** Battalions resting by a visited town, and the recruits still gathering. */
+  private shown: Shown[] = [];
+  private camps: number[] = [];
   private door = 0;
-  /** Bring the levies on the field in line with the town's: new ones come out of their houses, others go back in. */
-  levy(want: Unit[], ready = false) {
-    const w = this.sim, t = this.town, d = this.spec.visit;
-    if (!t || !d) return;
-    for (const l of this.levies) if (!l.home && !want.includes(l.u)) { l.home = true; w.orderMove(l.b, t.x + d.x * 40, t.z + d.z * 40, -d.x, -d.z); }
-    for (const u of want) {
-      if (this.levies.some((l) => l.u === u && !l.home)) continue;
-      // in front of the town, on both sides of the road, in as many rows as it takes
-      let k = 0;
-      while (this.levies.some((l) => !l.home && l.b.tag === -100 - k)) k++;
-      const row = Math.floor(k / 4), lat = [-30, 30, -82, 82][k % 4], r = (w.ring ? 122 : 106) + row * 17;
-      const x = t.x + d.x * r - d.z * lat, z = t.z + d.z * r + d.x * lat, from = 44 - (k % 3) * 9, side = ((k % 3) - 1) * 16;
-      const b = w.createBattalion(this.defender, u.type, ready ? x : t.x + d.x * from - d.z * side, ready ? z : t.z + d.z * from + d.x * side, d.x, d.z);
-      b.tag = -100 - k; b.kills = u.kills; b.rank = u.rank; b.forming = !ready;
-      b.ax = b.tx = b.ox = b.cx; b.az = b.tz = b.oz = b.cz;
-      b.count = ready ? Math.round(u.count) : 4;
-      this.owner.set(b.id, GARRISON);
-      w.teams[this.defender].typeCount[u.type] += b.count;
-      this.levies.push({ b, u, x, z, home: false });
+  /**
+   * Bring the battalions by a visited town in line with who is really there. `ready`: they have been here a while.
+   * Otherwise recruits step out of the houses, an army that arrives marches up the road, and one that sets off marches away.
+   */
+  encamp(camps: Camp[], ready = false) {
+    const w = this.sim, t = this.town!, d = this.spec.visit!, team = w.teams[this.defender], far = { x: d.x * (HALF - 42), z: d.z * (HALF - 42) };
+    const known = new Set(this.camps), moved = new Set<number>(), gone = this.camps.filter((id) => !camps.some((c) => c.id === id));
+    this.camps = this.camps.filter((id) => !gone.includes(id));
+    for (const c of camps) if (!known.has(c.id)) this.camps.push(c.id);
+    for (const l of this.shown) {
+      if (l.leaving) continue;
+      const c = camps.find((q) => q.units.includes(l.u));
+      if (c) {
+        if (c.id !== l.camp) { l.camp = c.id; l.b.tag = c.id; moved.add(c.id); }
+        const n = Math.round(l.u.count) - l.b.count;
+        if (!l.b.forming && n > 0) { l.b.count += n; team.typeCount[l.b.type] += n; }
+      } else {
+        l.leaving = gone.includes(l.camp) && l.camp !== MUSTER ? 'off' : 'home';
+        l.b.forming = false;
+        if (l.leaving === 'off') w.orderMove(l.b, far.x + (l.b.ax - far.x) * 0.1, far.z + (l.b.az - far.z) * 0.1, d.x, d.z);
+        else w.orderMove(l.b, t.x + d.x * 40, t.z + d.z * 40, -d.x, -d.z);
+      }
+    }
+    for (const c of camps) {
+      // a whole army that nobody here has seen before comes up the road
+      const march = !ready && c.id !== MUSTER && !known.has(c.id) && !c.units.some((u) => this.shown.some((l) => l.u === u));
+      const fresh: Battalion[] = [];
+      for (const u of c.units) {
+        if (u.count < 1 || this.shown.some((l) => l.u === u && !l.leaving)) continue;
+        const k = this.slot(), drill = !ready && !march, from = 44 - (k % 3) * 9, side = ((k % 3) - 1) * 16, p = this.slotAt(k);
+        const b = drill ? w.createBattalion(this.defender, u.type, t.x + d.x * from - d.z * side, t.z + d.z * from + d.x * side, d.x, d.z) : w.createBattalion(this.defender, u.type, march ? far.x : p.x, march ? far.z : p.z, d.x, d.z);
+        b.tag = c.id; b.kills = u.kills; b.rank = u.rank; b.forming = drill;
+        b.ax = b.tx = b.ox = b.cx; b.az = b.tz = b.oz = b.cz;
+        b.count = drill ? 4 : Math.round(u.count);
+        this.owner.set(b.id, c.id);
+        team.typeCount[u.type] += b.count;
+        this.shown.push({ b, u, camp: c.id, x: p.x, z: p.z, leaving: '' });
+        fresh.push(b);
+      }
+      if (c.id === MUSTER) continue;
+      if (march && fresh.length) formArmy(w, fresh, far.x, far.z, -d.x, -d.z, 120, false, this.stand);
+      if (ready || march || moved.has(c.id)) this.arrange(c.id, ready);
     }
   }
-  /** A man called up steps out of one of the houses nearby. */
+  /** The first free place in front of the town: both sides of the road, in as many rows as it takes. */
+  private slot() {
+    let k = 0;
+    for (; ; k++) { const p = this.slotAt(k); if (!this.shown.some((l) => !l.leaving && l.camp === MUSTER && l.x === p.x && l.z === p.z)) return k; }
+  }
+  private slotAt(k: number): P2 {
+    const t = this.town!, d = this.spec.visit!, lat = [-30, 30, -82, 82][k % 4], r = 122 + Math.floor(k / 4) * 17;
+    return { x: t.x + d.x * r - d.z * lat, z: t.z + d.z * r + d.x * lat };
+  }
+  /** Draw an army up where it camps: beyond the muster, armies side by side. */
+  private arrange(id: number, ready: boolean) {
+    const bats = this.shown.filter((l) => l.camp === id && !l.leaving && !l.b.forming).map((l) => l.b);
+    if (!bats.length) return;
+    const t = this.town!, d = this.spec.visit!, k = this.camps.filter((q) => q !== MUSTER).indexOf(id), lat = [0, -165, 165][k % 3], r = 188 + Math.floor(k / 3) * 60;
+    formArmy(this.sim, bats, t.x + d.x * r - d.z * lat, t.z + d.z * r + d.x * lat, d.x, d.z, Math.min(150, 80 + bats.length * 8), false, ready ? this.stand : undefined);
+  }
+  /** A recruit steps out of one of the houses nearby. */
   private doorFor(b: Battalion): P2 | null {
-    const H = this.sim.obstacles;
-    if (b.tag > -100 || !H.length) return null;
+    const H = this.plots, n = Math.min(this.begun, H.length);
+    if (!b.forming || !n) return null;
     let best = H[0], bd = Infinity;
-    for (let k = 0; k < 6; k++) { const h = H[Math.floor(Math.random() * H.length)], q = Math.hypot(h.x - b.ax, h.z - b.az); if (q < bd) { bd = q; best = h; } }
+    for (let k = 0; k < 6; k++) { const h = H[Math.floor(Math.random() * n)], q = Math.hypot(h.x - b.ax, h.z - b.az); if (q < bd) { bd = q; best = h; } }
     return { x: best.x + Math.sin(best.yaw) * 2.6, z: best.z + Math.cos(best.yaw) * 2.6 };
   }
-  /** The levies gather man by man, then march out; those sent home walk back and scatter. */
+  /** Recruits gather man by man, then march out to the others; whoever has left goes out of sight. */
   private gather() {
-    const w = this.sim, d = this.spec.visit!;
+    const w = this.sim, d = this.spec.visit!, n = w.teams[this.defender].typeCount;
     this.door++;
-    for (const l of this.levies) {
-      const b = l.b, full = Math.round(l.u.count), n = w.teams[this.defender].typeCount;
-      if (l.home) {
-        if (b.moving || this.door % 3) continue;
-        const k = Math.min(b.count, 5);
+    for (const l of this.shown) {
+      const b = l.b, full = Math.round(l.u.count);
+      if (l.leaving) {
+        if (b.moving && (l.leaving === 'home' || b.cx * d.x + b.cz * d.z < HALF - 60)) continue;
+        if (this.door % 3) continue;
+        const k = Math.min(b.count, 8);
         b.count -= k; n[b.type] -= k;
         if (!b.count) w.dismiss(b);
       } else if (b.forming) {
         if (this.door % 2 === 0) { const k = Math.min(3, full - b.count); b.count += k; n[b.type] += k; }
-        if (b.count >= full) w.orderMove(b, l.x, l.z, d.x, d.z);
+        if (b.count < full) continue;
+        b.forming = false;
+        if (l.camp === MUSTER) w.orderMove(b, l.x, l.z, d.x, d.z); else this.arrange(l.camp, false);
       }
     }
-    this.levies = this.levies.filter((l) => l.b.alive);
+    this.shown = this.shown.filter((l) => l.b.alive);
   }
 
   strengthOf(side: number) {
@@ -332,7 +478,7 @@ export class Battle {
     if (this.folk.length) w.builders = [];
     w.step();
     if (this.folk.length) this.stroll(TICK);
-    if (this.levies.length) this.gather();
+    if (this.shown.length) this.gather();
     if (v) {
       v.applyEvents(w.events);
       if (this.spec.visit) v.doors ??= (b) => this.doorFor(b);

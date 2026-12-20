@@ -1,0 +1,118 @@
+// Towns run themselves: people settle, houses go up one after another, then workshops, a market, a church, towers and
+// walls, and men are trained for the armies. Everything here is continuous, so a town can be watched while it grows.
+import { BT, UNIT_STATS, UT } from '../../core/config';
+import { BAT_SIZE, Unit } from './battle';
+import type { TownDef } from './map';
+
+/** People a town needs before it walls itself in, and the days that takes. */
+export const WALL_POP = 3000, WALL_DAYS = 12;
+export const MAX_TOWERS = 8;
+/** Battalions that make a new army. */
+export const FORM = 4;
+/** Battalions that may wait in a town when there is no army for them. */
+export const WAIT = 5;
+/** People to a house, houses at most, and how many are worked on at a time. */
+export const HOUSE = 50, MAX_HOUSES = 300, AT_ONCE = 3;
+
+export const powerOf = (us: Unit[]) => { let p = 0; for (const u of us) p += u.count * UNIT_STATS[u.type].cost * (1 + u.rank * 0.15); return p; };
+export const newUnit = (type: number, full = 1): Unit => ({ type, count: Math.round(BAT_SIZE[type] * full), kills: 0, rank: 0 });
+
+/** Buildings with a model of their own outside the main game's set. */
+export const MARKET = -1, CHURCH = -2;
+/** What gets built, in order: each waits for enough people. */
+export const WORKS: { type: number; name: string; pop: number; days: number }[] = [
+  { type: BT.Farm, name: 'a farm', pop: 0, days: 2 },
+  { type: BT.Barracks, name: 'a barracks', pop: 700, days: 4 },
+  { type: BT.Farm, name: 'a farm', pop: 900, days: 2.5 },
+  { type: BT.Range, name: 'an archery range', pop: 1150, days: 3.5 },
+  { type: MARKET, name: 'a market', pop: 1500, days: 3 },
+  { type: BT.PikeHall, name: 'a pike hall', pop: 1800, days: 4 },
+  { type: BT.Farm, name: 'a farm', pop: 2050, days: 2.5 },
+  { type: BT.Stable, name: 'stables', pop: 2400, days: 4 },
+  { type: CHURCH, name: 'a church', pop: 2800, days: 8 },
+  { type: BT.Farm, name: 'a farm', pop: 3200, days: 2.5 },
+  { type: BT.Workshop, name: 'a siege workshop', pop: 3800, days: 5 },
+  { type: BT.Farm, name: 'a farm', pop: 4400, days: 2.5 },
+  { type: BT.Barracks, name: 'a second barracks', pop: 5000, days: 4 },
+  { type: MARKET, name: 'a second market', pop: 5800, days: 3 },
+  { type: BT.Range, name: 'a second archery range', pop: 6600, days: 3.5 },
+  { type: BT.Stable, name: 'more stables', pop: 7400, days: 4 },
+];
+const STAGES: [number, string][] = [[0, 'Hamlet'], [1400, 'Village'], [2600, 'Town'], [5000, 'City'], [10000, 'Great city']];
+/** What has to stand before each kind of soldier can be trained. */
+const NEEDS: Partial<Record<number, number>> = { [UT.Sword]: BT.Barracks, [UT.Archer]: BT.Range, [UT.Cav]: BT.Stable, [UT.Siege]: BT.Workshop };
+
+/** How far a town has come; enough to draw it. */
+export interface Built { homes: number; works: number; towers: number; towerWork: number; wall: number; pop: number; }
+
+export class Town implements Built {
+  owner: number;
+  garrison: Unit[] = [];
+  /** Trained battalions waiting for an army. They defend the town meanwhile. */
+  muster: Unit[] = [];
+  /** The kind of battalion being trained (-1 none), and how far along it is. */
+  drilling = -1;
+  drill = 0;
+  battle = -1;
+  pop: number;
+  /** Houses: whole ones plus those begun. Never goes down. */
+  homes: number;
+  /** Works finished (see WORKS); the fraction is the one being built. */
+  works = 0;
+  towers: number;
+  towerWork = 0;
+  /** Town wall, 0 to 1. */
+  wall: number;
+  private regrow = 0;
+  constructor(public id: number, public def: TownDef) {
+    this.owner = def.owner; this.towers = def.towers;
+    this.pop = def.kind === 'capital' ? 3600 : def.kind === 'fort' ? 1100 + def.income * 30 : 450 + def.income * 45;
+    this.wall = def.kind === 'town' ? 0 : 1;
+    this.homes = this.pop / HOUSE;
+    while (this.works < WORKS.length && WORKS[this.works].pop <= this.pop * 0.95) this.works++;
+  }
+  get x() { return this.def.x; }
+  get z() { return this.def.z; }
+  get name() { return this.def.name; }
+  get walls() { return this.wall >= 1; }
+  /** Busy putting walls up (or mending them). */
+  get walling() { return !this.walls && (this.pop >= WALL_POP || this.def.kind !== 'town' || this.wall > 0); }
+  get most() { return this.def.kind === 'capital' ? 16000 : 8000; }
+  /** New people a day. */
+  get growth() { return this.battle >= 0 ? 0 : this.pop * 0.026 * (1 - this.pop / this.most); }
+  get stage() { let k = 0; while (k + 1 < STAGES.length && this.pop >= STAGES[k + 1][0]) k++; return k; }
+  get stageName() { return this.def.kind === 'fort' && this.stage < 2 ? 'Fort' : STAGES[this.stage][1]; }
+  get income() { return this.def.income * (0.9 + this.pop / (this.def.kind === 'capital' ? 7000 : 3500)); }
+  get defenders() { return this.muster.length ? [...this.garrison, ...this.muster] : this.garrison; }
+  get power() { return powerOf(this.defenders) * (1.12 + this.towers * 0.035) * (1 + 0.3 * this.wall) + this.towers * 300 + 500 + this.wall * 1500; }
+  get men() { let n = 0; for (const u of this.defenders) n += u.count; return Math.round(n); }
+  /** Days to train a battalion here. */
+  get drillDays() { return Math.max(2, 14000 / this.pop); }
+  /** The work going on now, or null. */
+  get project() { const w = WORKS[Math.floor(this.works)]; return w && (this.works % 1 > 0 || this.pop >= w.pop) ? w : null; }
+  get towersWanted() { return Math.max(this.def.towers, Math.min(MAX_TOWERS, Math.floor((this.pop - 1800) / 700))); }
+  can(type: number) {
+    const need = NEEDS[type];
+    return need === undefined || WORKS.slice(0, Math.floor(this.works)).some((w) => w.type === need);
+  }
+
+  grow(d: number) {
+    if (this.battle >= 0) return;
+    this.pop += this.growth * d;
+    this.homes = Math.max(this.homes, Math.min(MAX_HOUSES + AT_ONCE, this.pop / HOUSE));
+    const w = this.project;
+    if (w) { const k = Math.floor(this.works); this.works = Math.min(k + 1, this.works + d / w.days); if (this.works > k + 0.9999) this.works = k + 1; }
+    if (this.towers < this.towersWanted) { this.towerWork += d / 5; if (this.towerWork >= 1) { this.towerWork = 0; this.towers++; } } else this.towerWork = 0;
+    if (this.walling) this.wall = Math.min(1, this.wall + d / WALL_DAYS);
+    for (const u of this.defenders) u.count = Math.min(BAT_SIZE[u.type], u.count + BAT_SIZE[u.type] * 0.05 * d);
+    this.regrow += d;
+    if (this.regrow > 14) { this.regrow = 0; if (this.garrison.length < this.def.guard) this.garrison.push(newUnit([0, 2, 1][this.garrison.length % 3], 0.4)); }
+  }
+  /** The town after a battle: people gone, some of it burnt, holes in the wall. */
+  suffer(taken: boolean, holes: number, burnt: number) {
+    this.pop *= taken ? 0.85 : 0.97;
+    this.works = Math.max(1, Math.floor(this.works) - burnt);
+    this.wall = Math.max(0, this.wall - holes * 0.12);
+    this.drill = 0; this.drilling = -1;
+  }
+}

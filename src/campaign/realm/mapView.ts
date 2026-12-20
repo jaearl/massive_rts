@@ -1,4 +1,5 @@
 // The campaign map: a painted parchment relief of Harrowmere with towns, forests and little armies marching across it.
+import { CHURCH, WORKS } from './town';
 import * as THREE from 'three';
 import { UNIT_STATS } from '../../core/config';
 import { fbm, rng } from '../../core/terrain';
@@ -166,33 +167,20 @@ function flagGeometry() {
 }
 
 /** Town models: a town gets its ring of walls once it has grown. */
-const TOWN_KINDS = ['capital', 'town', 'fort', 'walled'];
-function townGeometry(kind: string) {
-  const b = new ModelBuilder('lowpoly'), r = rng(kind.length * 7 + 5);
-  const stone = 0xb9ad94, dark = 0x8d8371, plaster = 0xd8c9a4, wood = 0x6b4a2e;
-  const walled = kind !== 'town', R = kind === 'capital' ? 8.6 : kind === 'fort' ? 6 : 6.5;
-  if (kind === 'walled') r();
-  if (walled) {
-    const n = kind === 'capital' ? 10 : kind === 'walled' ? 8 : 6;
-    for (let i = 0; i < n; i++) {
-      const a = (i / n) * Math.PI * 2 + 0.3, a1 = ((i + 1) / n) * Math.PI * 2 + 0.3, x = Math.cos(a) * R, z = Math.sin(a) * R;
-      b.cyl(0.8, 0.9, 3.4, 7, stone, false, [x, 1.7, z]).cone(1.1, 1.5, 7, 0xffffff, true, [x, 4.1, z]);
-      const mx = (x + Math.cos(a1) * R) / 2, mz = (z + Math.sin(a1) * R) / 2, L = 2 * R * Math.sin(Math.PI / n);
-      b.box(L, 2, 0.6, dark, false, [mx, 1, mz], [0, -(a + a1) / 2 + Math.PI / 2, 0]);
-    }
-  } else {
-    for (let i = 0; i < 12; i++) { const a = (i / 12) * Math.PI * 2; if (i % 5 === 0) continue; b.box(3.1, 0.9, 0.22, wood, false, [Math.cos(a) * R, 0.45, Math.sin(a) * R], [0, -a + Math.PI / 2, 0]); }
-  }
-  const ks = kind === 'capital' ? 1 : 0.62;
-  b.box(3.6 * ks, 4.6 * ks, 3.6 * ks, stone, false, [0, 2.3 * ks, 0]);
-  for (const [x, z] of [[-1.8, -1.8], [1.8, -1.8], [-1.8, 1.8], [1.8, 1.8]]) b.cyl(0.62 * ks, 0.7 * ks, 6 * ks, 7, stone, false, [x * ks, 3 * ks, z * ks]).cone(0.9 * ks, 1.8 * ks, 7, 0xffffff, true, [x * ks, 6.9 * ks, z * ks]);
-  b.cone(2.4 * ks, 2.4 * ks, 4, 0xffffff, true, [0, 5.8 * ks, 0], [0, Math.PI / 4, 0]);
-  const houses = kind === 'capital' ? 16 : kind === 'fort' ? 5 : 11;
-  for (let i = 0; i < houses; i++) {
-    const a = r() * 6.28, d = (kind === 'capital' ? 4 : 2.6) + r() * (R - (kind === 'capital' ? 5.2 : 3.8)), x = Math.cos(a) * d, z = Math.sin(a) * d, y = r() * 3.1;
-    b.box(1.3, 0.9, 1, plaster, false, [x, 0.45, z], [0, y, 0]).box(1.5, 0.78, 0.78, i % 3 ? 0x8a5a3c : 0x9c7a4a, false, [x, 0.95, z], [Math.PI / 4, y, 0]);
-  }
-  return b.build();
+/** Pieces a town on the map is put together from: keep, wall piece (a tower and the stretch to the next), house, church. */
+const KEEP = 0, WALL = 1, HOUSE = 2, CHURCH_M = 3;
+const WALL_N = 10, MAP_HOUSES = 60;
+function townParts() {
+  const stone = 0xb9ad94, dark = 0x8d8371, plaster = 0xd8c9a4, M = () => new ModelBuilder('lowpoly');
+  const keep = M().box(3.6, 4.6, 3.6, stone, false, [0, 2.3, 0]);
+  for (const [x, z] of [[-1.8, -1.8], [1.8, -1.8], [-1.8, 1.8], [1.8, 1.8]]) keep.cyl(0.62, 0.7, 6, 7, stone, false, [x, 3, z]).cone(0.9, 1.8, 7, 0xffffff, true, [x, 6.9, z]);
+  keep.cone(2.4, 2.4, 4, 0xffffff, true, [0, 5.8, 0], [0, Math.PI / 4, 0]);
+  // one tenth of a ring of radius 1 (stretched to the town's size when placed)
+  const L = 2 * Math.sin(Math.PI / WALL_N);
+  const wall = M().cyl(0.8, 0.9, 3.4, 7, stone, false, [0, 1.7, 0]).cone(1.1, 1.5, 7, 0xffffff, true, [0, 4.1, 0]).box(L * 7.4, 2, 0.6, dark, false, [L * 3.7, 1, 0]);
+  const house = M().box(1.3, 0.9, 1, plaster, false, [0, 0.45, 0]).box(1.5, 0.78, 0.78, 0xffffff, true, [0, 0.95, 0], [Math.PI / 4, 0, 0]);
+  const church = M().box(2.1, 1.3, 1.1, stone, false, [0.3, 0.65, 0]).box(2.2, 0.85, 0.85, 0x6b4a36, false, [0.3, 1.35, 0], [Math.PI / 4, 0, 0]).box(0.9, 2.7, 0.9, stone, false, [-1.1, 1.35, 0]).cone(0.75, 1.9, 4, 0x5d4a40, false, [-1.1, 3.6, 0], [0, Math.PI / 4, 0]);
+  return [keep, wall, house, church].map((m) => m.build());
 }
 
 interface Fig { type: number; x: number; z: number; yaw: number; ph: number; }
@@ -301,7 +289,8 @@ export class MapView {
       }
     }
     // ---- towns
-    this.towns = TOWN_KINDS.map((k) => inst(townGeometry(k), 16));
+    const most = [15, 15 * WALL_N, 15 * MAP_HOUSES, 15];
+    this.towns = townParts().map((g, i) => inst(g, most[i]));
     // ---- army figures, banners, blob shadows
     for (let ty = 0; ty < 5; ty++) this.figs.push(inst(unitGeometry(ty, 'lowpoly'), MAX_FIG));
     const fg = flagGeometry();
@@ -453,11 +442,30 @@ export class MapView {
       const hex = ownerColor(t.owner);
       this.owners[i].set((hex >> 16) / 255, ((hex >> 8) & 255) / 255, (hex & 255) / 255, t.owner + 1);
       this.c.setHex(hex);
-      const mesh = TOWN_KINDS.indexOf(t.def.kind === 'town' && t.walls ? 'walled' : t.def.kind), k = this.towns[mesh].count++, s = 0.75 + S * 0.42, y = this.h(t.x, t.z);
-      this.towns[mesh].setMatrixAt(k, this.m4.compose(this.v.set(t.x, y - 0.2, t.z), this.q.setFromEuler(this.e.set(0, i * 1.3, 0)), this.s.set(s, s, s)));
-      (this.towns[mesh].geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, this.c.r, this.c.g, this.c.b);
-      blob(t.x, t.z, 8 * s);
-      flag(t.x, y + (t.def.kind === 'capital' ? 7 : 4.4) * s, t.z, s * 0.75, t.owner, i);
+      const cap = t.def.kind === 'capital', s = 0.75 + S * 0.42, y = this.h(t.x, t.z) - 0.2, turn = i * 1.3, R = cap ? 8.8 : 7.4;
+      const put = (mesh: number, u: number, v: number, yaw: number, sx: number, sy: number, col?: number) => {
+        const m = this.towns[mesh], k = m.count++, co = Math.cos(turn), si = Math.sin(turn);
+        m.setMatrixAt(k, this.m4.compose(this.v.set(t.x + (u * co + v * si) * s, y, t.z + (v * co - u * si) * s), this.q.setFromEuler(this.e.set(0, yaw + turn, 0)), this.s.set(s * sx, s * sy, s * sx)));
+        if (col === undefined) this.c.setHex(hex); else this.c.setHex(col);
+        (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, this.c.r, this.c.g, this.c.b);
+      };
+      const ks = cap ? 1 : 0.5 + Math.min(0.2, t.pop / 40000);
+      put(KEEP, 0, 0, 0, ks, ks);
+      // a house on the map for every five or so in the town; the newest is still going up
+      const n = Math.min(MAP_HOUSES, 2 + t.homes / (cap ? 5.4 : 5)), full = cap ? 58 : 34;
+      for (let k = 0; k < n; k++) {
+        const a = k * 2.39996 + i, d = 2.7 * (ks + 0.25) + (R - 1.7 - 2.7 * (ks + 0.25)) * Math.sqrt(k / full), up = Math.min(1, n - k);
+        put(HOUSE, Math.sin(a) * d, Math.cos(a) * d, (k * 1.7) % 3.1, 0.86, 0.86 * up, k % 3 === i % 3 ? 0x9c7a4a : 0x8a5a3c);
+      }
+      const cw = WORKS.findIndex((q) => q.type === CHURCH), church = Math.min(1, t.works - cw);
+      if (church > 0) put(CHURCH_M, 0, ks * 3.9, 0, 0.95, 0.95 * church);
+      for (let k = 0; k < t.wall * WALL_N - 0.01; k++) {
+        const a = (k / WALL_N) * Math.PI * 2 + 0.3, a1 = a + (Math.PI * 2) / WALL_N, q = R / 7.4;
+        // the stretch runs from this tower towards the next one
+        put(WALL, Math.cos(a) * R, Math.sin(a) * R, Math.atan2(-(Math.sin(a1) - Math.sin(a)), Math.cos(a1) - Math.cos(a)), q, q * Math.min(1, t.wall * WALL_N - k));
+      }
+      blob(t.x, t.z, (t.wall > 0 ? 8 : 4 + n * 0.1) * s);
+      flag(t.x, y + 0.2 + 7 * ks * s, t.z, s * 0.75, t.owner, i);
     });
     for (const m of this.towns) { m.instanceMatrix.needsUpdate = true; (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).needsUpdate = true; }
 
@@ -527,15 +535,15 @@ export class MapView {
       if (S >= 2.2) blob(v.x - v.fx * 4, v.z - v.fz * 4, S * 4);
       flag(v.x + v.fx * S, this.h(v.x, v.z), v.z + v.fz * S, S * (a === sel ? 1.65 : 1.45), a.faction, a.id * 2.1);
     }
-    // ---- levies standing by their town
+    // ---- troops waiting by their town
     for (const t of w.towns) {
       const ts = 0.75 + S * 0.42, fs = S * 1.25, gap = fs * 1.4;
-      t.called.forEach((u, i) => {
+      t.muster.forEach((u, i) => {
         for (let q = 0; q < 3; q++) {
           const k = cnt[u.type];
           if (k >= MAX_FIG) return;
           cnt[u.type]++;
-          const x = t.x - 8.5 * ts - Math.floor(i / 2) * gap * 1.3, z = t.z + 3 * ts + ((i % 2) * 3.6 + q) * gap, m = this.figs[u.type];
+          const x = t.x - 9.5 * ts - Math.floor(i / 2) * gap * 1.3, z = t.z + 3 * ts + ((i % 2) * 3.6 + q) * gap, m = this.figs[u.type];
           m.setMatrixAt(k, this.m4.compose(this.v.set(x, this.h(x, z), z), this.q.setFromEuler(this.e.set(0, -0.5, 0)), this.s.set(fs, fs, fs)));
           this.c.setHex(ownerColor(t.owner));
           (m.geometry.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, this.c.r, this.c.g, this.c.b);

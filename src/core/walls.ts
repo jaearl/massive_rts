@@ -14,9 +14,15 @@ export class WallRing {
   open = false;
   /** Pieces knocked down. */
   breaches = 0;
+  /** Pieces never built so far (counted as breaches too: anybody can walk through). */
+  gaps = 0;
+  /** How far each piece has been built, 0 to 1. */
+  raised: number[] = [];
   constructor(public team: number, readonly x: number, readonly z: number, readonly r: number, readonly fx: number, readonly fz: number) {}
 
   static isGate(k: number) { return k % (WALL_PARTS / 4) === 0; }
+  /** Walls are built from the main gate outwards, on both sides at once: the i-th piece to go up. */
+  static nth(i: number) { return i === 0 ? 0 : i % 2 ? (i + 1) / 2 : WALL_PARTS - i / 2; }
   angleOf(k: number) { return k * STEP; }
   angle(x: number, z: number) { const dx = x - this.x, dz = z - this.z; return Math.atan2(-dx * this.fz + dz * this.fx, dx * this.fx + dz * this.fz); }
   index(a: number) { return ((Math.round(a / STEP) % WALL_PARTS) + WALL_PARTS) % WALL_PARTS; }

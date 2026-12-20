@@ -244,8 +244,9 @@ Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
 
 **On the map**
 - Scroll in on (or double-click) any battle, town or army to go down to it; scroll out or press M to come back. A marching army keeps marching while you watch it, and if somebody attacks the place you are looking at, you are there for the battle.
-- **Call up levies** (in a town's panel, or while visiting it) brings recruits out under arms: up to 6 battalions in a capital and 3 elsewhere. They help defend the town and join the next army raised there, at the usual price. The town pays half the gold meanwhile; going back to taxes sends them home.
-- Towns grow. At 3,000 people a town starts on its walls, which take 8 days. Walled towns have to be besieged: foot and horse can only hack at gates, catapults can also knock down walls, and everybody then files through the breach.
+- **Towns run themselves.** People settle, and the town builds as they do: houses one after another, then a barracks, an archery range, a market, stables, a church, a siege workshop, towers, and walls from 3,000 people (12 days). It goes from hamlet to village, town, city and great city. Visit one to watch: crews walk to the sites and hammer, and everything rises bit by bit. The rules are in `src/campaign/realm/town.ts`.
+- **Armies raise themselves.** Every town trains battalions while there is gold, choosing what the enemy's army calls for and what its buildings allow. They join an army resting there; 4 battalions without one make a new army, or march out to reinforce the weakest army when there are already 6. Both sides live by the same rules.
+- Walled towns have to be besieged: foot and horse can only hack at gates, catapults can also knock down walls, and everybody then files through the breach.
 
 **Battle controls** (the same in the main game)
 

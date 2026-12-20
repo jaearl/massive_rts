@@ -25,11 +25,11 @@ const T = (name: string, x: number, z: number, kind: TownDef['kind'], owner: num
 
 export const TOWNS: TownDef[] = [
   T('Merrowgate', 130, 570, 'capital', BLUE, 24, 11, 8, 'Seat of House Merrow'),
-  T('Siltwick', 285, 605, 'town', BLUE, 10, 3, 2, 'Reed-cutters on the south shore'),
+  T('Siltwick', 285, 605, 'town', BLUE, 14, 3, 2, 'Reed-cutters on the south shore'),
   T('Oxenholt', 115, 395, 'town', NEUTRAL, 13, 3, 1, 'Rich grazing land'),
-  T('Fernby', 290, 455, 'town', NEUTRAL, 9, 3, 1, 'A clearing in the Fernwood'),
+  T('Fernby', 290, 455, 'town', NEUTRAL, 12, 3, 1, 'A clearing in the Fernwood'),
   T('Stonnet', 435, 575, 'fort', NEUTRAL, 12, 4, 2, 'Holds the lower bridge over the Tamble'),
-  T('Highmere', 250, 255, 'town', NEUTRAL, 10, 3, 1, 'Hill town above a cold lake'),
+  T('Highmere', 250, 255, 'town', NEUTRAL, 12, 3, 1, 'Hill town above a cold lake'),
   T('Tollbridge', 478, 405, 'fort', NEUTRAL, 18, 5, 3, 'Every cart across the Tamble pays here'),
   T('Crowpass', 405, 165, 'fort', NEUTRAL, 8, 4, 3, 'Shuts the only pass through the Sawback'),
   T('Dunmarrow', 605, 545, 'town', NEUTRAL, 12, 3, 1, 'Barley country east of the river'),

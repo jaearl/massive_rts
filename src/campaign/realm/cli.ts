@@ -23,7 +23,7 @@ for (let seed = from; seed <= to; seed++) {
     c.events.length = 0;
     if (c.day > next) {
       next += 60;
-      const f = (q: number) => `${c.townsOf(q).length}t ${c.armiesOf(q).length}a ${c.armiesOf(q).reduce((s, x) => s + x.men, 0)}m ${Math.round(c.gold[q])}g`;
+      const f = (q: number) => `${c.townsOf(q).length}t ${c.armiesOf(q).length}a ${c.armiesOf(q).reduce((s, x) => s + x.men, 0)}m ${Math.round(c.gold[q])}g (${c.income(q).toFixed(0)}/day) ${Math.round(c.townsOf(q).reduce((s, t) => s + t.pop, 0))}p, muster ${c.townsOf(q).reduce((s, t) => s + t.muster.length, 0)}`;
       log.push(`   day ${Math.round(c.day)}: blue ${f(0)} | red ${f(1)} | fought ${c.fought}`);
     }
     if (c.fought !== fought) { fought = c.fought; last = c.day; }
@@ -31,6 +31,6 @@ for (let seed = from; seed <= to; seed++) {
   lens.sort((p, q) => p - q);
   log.push(`seed ${seed}: winner ${c.winner} day ${c.day.toFixed(0)}, ${c.fought} battles (attacker won ${atk}), last on day ${last.toFixed(0)}; battle seconds min ${lens[0]?.toFixed(0)} med ${lens[lens.length >> 1]?.toFixed(0)} max ${lens[lens.length - 1]?.toFixed(0)}; ${JSON.stringify(how)}`);
   log.push(`   ${(stepMs / steps).toFixed(3)} ms/battle tick avg, ${worst.toFixed(2)} worst; map update ${(mapMs / frames).toFixed(3)} ms; battle birth ${birth.toFixed(0)} ms; run ${((performance.now() - t0) / 1000).toFixed(0)} s`);
-  log.push(`   sieges (seconds, Attacker/Defender won, breaches): ${sieges.join(' ')}; walled towns ${c.towns.filter((t) => t.walls).length}, people ${c.towns.map((t) => Math.round(t.pop)).join(' ')}`);
+  log.push(`   sieges (seconds, Attacker/Defender won, breaches): ${sieges.join(' ')}; walled towns ${c.towns.filter((t) => t.walls).length}, towns ${c.towns.map((t) => `${t.stageName} ${Math.round(t.pop)}p ${Math.floor(t.works)}w ${t.towers}t ${Math.round(t.wall * 100)}%`).join(', ')}`);
   console.log(log.join('\n'));
 }

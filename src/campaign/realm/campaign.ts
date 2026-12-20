@@ -2,18 +2,17 @@
 // update(days, battleSeconds) takes any small step, so each prototype decides how fast time runs.
 import { BT, UNIT_STATS } from '../../core/config';
 import { rng } from '../../core/terrain';
-import { BAT_SIZE, Battle, Force, GARRISON, Unit, rankFor, townOn } from './battle';
+import { BAT_SIZE, Battle, Camp, Force, GARRISON, MUSTER, Unit, rankFor, townOn } from './battle';
 import { fieldTerrainSlowly } from './field';
 import { BLUE, CAPITAL, FACTION_NAMES, NEUTRAL, P2, RED, ROAD_LINES, Realm, TOWNS, TownDef } from './map';
 import { Strategist } from './strategy';
+import { FORM, Town, WAIT, newUnit, powerOf } from './town';
+export { Town };
 
 /** Map units an army covers in a day on open ground (roads are ~1.6x). */
 export const MARCH = 22;
 export const MAX_BATS = 22;
 export const MAX_ARMIES = 6;
-/** People a town needs before it walls itself in, and the days that takes. */
-export const WALL_POP = 3000, WALL_DAYS = 8;
-export const TOWER_COST = 180, ARMY_COST = 200, MAX_TOWERS = 8;
 /** Gold for a full battalion of each type. */
 export const BAT_COST = UNIT_STATS.map((s, t) => Math.round((s.cost * BAT_SIZE[t]) / 100) * 10);
 const MEET = 11, JOIN = 17;
@@ -37,73 +36,15 @@ export class Army {
   /** Beaten armies cannot be caught again before this day. */
   safeUntil = 0;
   repath = 0;
+  /** Reinforcements on their way to this army (-1: an army of its own). */
+  joins = -1;
   constructor(public id: number, public faction: number, public name: string, public x: number, public z: number) {}
   get men() { let n = 0; for (const u of this.units) n += u.count; return Math.round(n); }
   get power() { return powerOf(this.units); }
   get full() { let n = 0; for (const u of this.units) n += BAT_SIZE[u.type]; return n; }
 }
-export const powerOf = (us: Unit[]) => { let p = 0; for (const u of us) p += u.count * UNIT_STATS[u.type].cost * (1 + u.rank * 0.15); return p; };
-export const newUnit = (type: number, full = 1): Unit => ({ type, count: Math.round(BAT_SIZE[type] * full), kills: 0, rank: 0 });
-
-export class Town {
-  owner: number;
-  garrison: Unit[] = [];
-  towers: number;
-  /** Battalions that can be raised here right now. */
-  levies: number;
-  /** Recruits called up: they stand under arms in the town, defend it, and go along when an army is raised here. */
-  called: Unit[] = [];
-  private turn = 0;
-  /** taxes: more gold; those called up go home. levies: recruits turn out, and more come forward. */
-  focus: 'taxes' | 'levies' = 'taxes';
-  battle = -1;
-  /** Townspeople. At WALL_POP they start on walls; `work` is how far those are (1 = standing). */
-  pop: number;
-  work: number;
-  private readonly born: number;
-  private regrow = 0;
-  constructor(public id: number, public def: TownDef) {
-    this.owner = def.owner; this.towers = def.towers; this.levies = this.maxLevies;
-    this.pop = this.born = def.kind === 'capital' ? 9200 : def.kind === 'fort' ? 1700 + def.income * 25 : 1000 + def.income * 100;
-    this.work = def.kind === 'town' ? 0 : 1;
-  }
-  get walls() { return this.work >= 1; }
-  /** Busy putting walls up (or mending them). */
-  get walling() { return !this.walls && (this.pop >= WALL_POP || this.def.kind !== 'town'); }
-  get x() { return this.def.x; }
-  get z() { return this.def.z; }
-  get name() { return this.def.name; }
-  get maxLevies() { return this.def.kind === 'capital' ? 6 : 3; }
-  get income() { return this.def.income * Math.min(1.6, 0.7 + 0.3 * (this.pop / this.born)) * (this.focus === 'taxes' ? 1.4 : 0.7); }
-  get power() { return powerOf(this.defenders) * (1.12 + this.towers * 0.035) * (this.walls ? 1.3 : 1) + this.towers * 300 + 500 + (this.walls ? 1500 : 0); }
-  get men() { let n = 0; for (const u of this.defenders) n += u.count; return Math.round(n); }
-  get defenders() { return this.called.length ? [...this.garrison, ...this.called] : this.garrison; }
-  /** Battalions that could be had here now, under arms or not. */
-  get recruits() { return this.levies + this.called.length; }
-  /** One battalion leaves for an army. */
-  take(type: number) {
-    if (this.levies >= 1) { this.levies--; return; }
-    const k = this.called.findIndex((u) => u.type === type);
-    this.called.splice(k < 0 ? this.called.length - 1 : k, 1);
-  }
-  grow(d: number) {
-    if (this.battle >= 0) return;
-    this.pop += this.pop * 0.012 * (1 - this.pop / (this.def.kind === 'capital' ? 16000 : 8000)) * (this.focus === 'taxes' ? 1 : 0.6) * d;
-    if (this.walling) this.work = Math.min(1, this.work + d / WALL_DAYS);
-    this.levies = Math.min(this.maxLevies, this.levies + (d / (this.def.kind === 'capital' ? 7 : 12)) * (this.focus === 'levies' ? 2.5 : 1));
-    this.turn += d;
-    if (this.focus === 'levies') {
-      if (this.levies < 1 || this.called.length >= this.maxLevies) this.turn = Math.min(this.turn, 0.1);
-      else if (this.turn > 0.15) { this.turn = 0; this.levies--; this.called.push(newUnit([0, 2, 1][this.called.length % 3])); }
-    } else if (this.called.length && this.turn > 0.15) { this.turn = 0; this.called.pop(); this.levies = Math.min(this.maxLevies, this.levies + 1); }
-    for (const u of this.defenders) u.count = Math.min(BAT_SIZE[u.type], u.count + BAT_SIZE[u.type] * 0.05 * d);
-    this.regrow += d;
-    if (this.regrow > 14) { this.regrow = 0; if (this.garrison.length < this.def.guard) this.garrison.push(newUnit([0, 2, 1][this.garrison.length % 3], 0.4)); }
-  }
-}
-
 export interface CampaignEvent {
-  kind: 'battle' | 'result' | 'capture' | 'threat' | 'info' | 'reinforce' | 'victory';
+  kind: 'battle' | 'result' | 'capture' | 'threat' | 'info' | 'reinforce' | 'victory' | 'muster';
   text: string; x: number; z: number;
   /** Worth slowing down for. */
   big: boolean;
@@ -167,7 +108,7 @@ export class Campaign {
   townsOf(f: number) { return this.towns.filter((t) => t.owner === f); }
   armiesOf(f: number) { return this.armies.filter((a) => a.faction === f); }
   site(id: number) { return this.battles.find((b) => b.id === id); }
-  upkeep(f: number) { let s = 0; for (const a of this.armies) if (a.faction === f) s += a.units.length * 0.6; return s; }
+  upkeep(f: number) { let s = 0; for (const a of this.armies) if (a.faction === f) s += a.units.length * 0.8; return s; }
   income(f: number) { let s = 0; for (const t of this.towns) if (t.owner === f) s += t.income; return s - this.upkeep(f); }
   /** Days of marching left. */
   eta(a: Army) {
@@ -214,11 +155,12 @@ export class Campaign {
     if (this.blocker(a)) return null;
     const note = this.route(a, { kind, id, x, z });
     if (note === false) return 'There is no way there';
+    a.joins = -1;
     a.state = 'march';
     return note;
   }
 
-  halt(a: Army) { if (this.blocker(a)) return; a.state = 'idle'; a.goal = null; a.path = []; }
+  halt(a: Army) { if (this.blocker(a)) return; a.joins = -1; a.state = 'idle'; a.goal = null; a.path = []; }
 
   /** Find a road; if a hostile town bars every way, it becomes the target. False = no way at all. */
   private route(a: Army, goal: Goal): string | null | false {
@@ -240,54 +182,39 @@ export class Campaign {
     return note;
   }
 
-  hireBlocker(a: Army, type: number): string | null {
-    const t = this.townAt(a.x, a.z);
-    if (!t || t.owner !== a.faction) return 'the army must stand in one of our towns';
-    if (a.state === 'battle' || t.battle >= 0) return 'in battle';
-    if (a.units.length >= MAX_BATS) return 'the army is full';
-    if (t.recruits < 1) return `no recruits left in ${t.name} for now`;
-    if (this.gold[a.faction] < BAT_COST[type]) return `needs ${BAT_COST[type]} gold`;
-    return null;
+  // ------------------------------------------------------------------ new troops
+
+  /** What this side needs most of, going by what it has and what the enemy brings. */
+  private wanted(f: number, t: Town) {
+    const foe = [0, 0, 0, 0, 0], own = [0, 0, 0, 0, 0];
+    for (const a of this.armies) for (const u of a.units) if (a.faction !== f) foe[u.type] += u.count * UNIT_STATS[u.type].cost; else own[u.type]++;
+    for (const q of this.towns) if (q.owner === f) { for (const u of q.muster) own[u.type]++; if (q.drilling >= 0) own[q.drilling]++; }
+    const tot = foe.reduce((x, y) => x + y, 0) || 1, s = foe.map((x) => x / tot);
+    const want = [0.5 + s[3] * 3, 0.6 + s[0] * 2, 0.6 + s[1], 0.4 + s[2], 0.08];
+    let best = 0, bs = -1;
+    for (let ty = 0; ty < 5; ty++) { const v = t.can(ty) ? want[ty] / (own[ty] + 0.6) : -1; if (v > bs) { bs = v; best = ty; } }
+    return best;
   }
-  hire(a: Army, type: number) {
-    if (this.hireBlocker(a, type)) return false;
-    const t = this.townAt(a.x, a.z)!;
-    t.take(type); this.gold[a.faction] -= BAT_COST[type];
-    a.units.push(newUnit(type));
-    return true;
-  }
-  raiseBlocker(t: Town, f: number): string | null {
-    if (t.owner !== f) return 'not ours';
-    if (t.battle >= 0) return 'under attack';
-    if (t.recruits < 1) return 'no recruits left for now';
-    if (this.armiesOf(f).length >= MAX_ARMIES) return `${MAX_ARMIES} armies at most`;
-    const cost = this.levyFor(t, f).cost;
-    if (this.gold[f] < cost) return `needs ${cost} gold`;
-    return null;
-  }
-  /** Who would march with a new army: everybody called up here, as far as the gold goes, or else one battalion of recruits. */
-  levyFor(t: Town, f: number) {
-    const units = [t.called[0] ?? newUnit(0)];
-    let cost = ARMY_COST + BAT_COST[units[0].type];
-    for (const u of t.called.slice(1, MAX_BATS)) if (cost + BAT_COST[u.type] <= this.gold[f]) { units.push(u); cost += BAT_COST[u.type]; }
-    return { units, cost };
-  }
-  raiseArmy(t: Town, f: number) {
-    if (this.raiseBlocker(t, f)) return null;
-    const { units, cost } = this.levyFor(t, f);
-    this.gold[f] -= cost;
-    if (t.called.length) t.called = t.called.filter((u) => !units.includes(u)); else t.levies--;
-    const a = this.newArmy(f, t.x + 9, t.z + 11);
-    a.units.push(...units);
-    return a;
-  }
-  towerBlocker(t: Town, f: number): string | null {
-    return t.owner !== f ? 'not ours' : t.battle >= 0 ? 'under attack' : t.towers >= MAX_TOWERS ? 'fully fortified' : this.gold[f] < TOWER_COST ? `needs ${TOWER_COST} gold` : null;
-  }
-  buildTower(t: Town, f: number) {
-    if (this.towerBlocker(t, f)) return false;
-    this.gold[f] -= TOWER_COST; t.towers++;
-    return true;
+  /** Towns train battalions as fast as people and gold allow. They join the army resting there, or make up a new one. */
+  private train(t: Town, d: number) {
+    const f = t.owner;
+    if (f === NEUTRAL || t.battle >= 0) return;
+    const here = this.armies.find((a) => a.faction === f && a.state === 'idle' && a.units.length < MAX_BATS && Math.hypot(a.x - t.x, a.z - t.z) < 24);
+    if (here) while (t.muster.length && here.units.length < MAX_BATS) here.units.push(t.muster.shift()!);
+    else if (t.muster.length >= FORM && this.armiesOf(f).filter((a) => a.joins < 0).length < MAX_ARMIES) {
+      const a = this.newArmy(f, t.x + 9, t.z + 11);
+      a.units = t.muster; t.muster = [];
+      if (f === BLUE) this.say('muster', `${a.name} takes command of a new army at ${t.name}: ${a.units.length} battalions`, t.x, t.z);
+    }
+    if (!here && t.muster.length >= FORM) this.reinforce(t);
+    if (t.drilling < 0) {
+      if (t.muster.length >= WAIT) return;
+      const ty = this.wanted(f, t);
+      if (this.gold[f] < BAT_COST[ty]) return;
+      this.gold[f] -= BAT_COST[ty]; t.drilling = ty; t.drill = 0;
+    }
+    t.drill += d / t.drillDays;
+    if (t.drill >= 1) { t.muster.push(newUnit(t.drilling)); t.drilling = -1; t.drill = 0; }
   }
   /** Two armies standing together become one (b joins a). */
   merge(a: Army, b: Army) {
@@ -296,6 +223,42 @@ export class Campaign {
     a.units.push(...b.units); b.units = [];
     this.disband(b);
     return true;
+  }
+  /** Battalions with no army to wait for set out after the weakest one in the field. */
+  private reinforce(t: Town) {
+    const f = t.owner, coming = (a: Army) => this.armies.reduce((n, b) => n + (b.joins === a.id ? b.units.length : 0), a.units.length);
+    const to = this.armiesOf(f).filter((a) => a.joins < 0 && a.state !== 'flee' && coming(a) + t.muster.length <= MAX_BATS).sort((a, b) => coming(a) - coming(b) + (Math.hypot(a.x - t.x, a.z - t.z) - Math.hypot(b.x - t.x, b.z - t.z)) * 0.01)[0];
+    if (!to) return;
+    const a = this.newArmy(f, t.x + 9, t.z + 11);
+    a.units = t.muster; t.muster = []; a.joins = to.id;
+    if (!this.follow(a, to)) { t.muster = a.units; a.units = []; this.disband(a); }
+  }
+  private follow(a: Army, to: Army) {
+    this.order(a, to.x, to.z);
+    const open = a.state === 'march' && a.goal?.kind === 'point';
+    if (!open) { a.state = 'idle'; a.goal = null; a.path = []; } // an enemy town bars the road: wait
+    a.joins = to.id; a.repath = 0;
+    return open;
+  }
+  /** Reinforcements on the road: catch up with their army and fall in. */
+  private columns(d: number) {
+    for (const a of [...this.armies]) {
+      if (a.joins < 0 || !a.alive || a.state === 'battle' || a.state === 'flee') continue;
+      const to = this.army(a.joins);
+      if (!to) {
+        // their army is gone: go to another, or become one
+        const next = this.armiesOf(a.faction).filter((b) => b !== a && b.joins < 0 && b.units.length + a.units.length <= MAX_BATS).sort((p, q) => Math.hypot(p.x - a.x, p.z - a.z) - Math.hypot(q.x - a.x, q.z - a.z))[0];
+        if (next) this.follow(a, next); else { a.joins = -1; this.halt(a); }
+        continue;
+      }
+      if (to.state !== 'battle' && Math.hypot(to.x - a.x, to.z - a.z) < 9) {
+        if (to.units.length + a.units.length > MAX_BATS) { a.joins = -1; this.halt(a); continue; }
+        to.units.push(...a.units); a.units = []; this.disband(a);
+        continue;
+      }
+      a.repath += d;
+      if (a.repath > 1 || a.state === 'idle') this.follow(a, to);
+    }
   }
   private disband(a: Army) { a.alive = false; const k = this.armies.indexOf(a); if (k >= 0) this.armies.splice(k, 1); }
 
@@ -322,13 +285,16 @@ export class Campaign {
     this.day += d;
     for (const f of [BLUE, RED]) this.gold[f] = Math.max(0, this.gold[f] + this.income(f) * d);
     for (const t of this.towns) {
-      const was = t.walls, busy = t.walling;
+      const was = t.walls, busy = t.walling, st = t.stage;
       t.grow(d);
+      this.train(t, d);
       if (t.owner !== BLUE) continue;
-      if (t.walling && !busy) this.say('info', `${t.name} has ${WALL_POP.toLocaleString('en')} people and starts building walls`, t.x, t.z);
+      if (t.stage > st) this.say('info', `${t.name} has grown into a ${t.stageName.toLowerCase()}: ${Math.round(t.pop).toLocaleString('en')} people`, t.x, t.z);
+      if (t.walling && !busy) this.say('info', `${t.name} starts building walls`, t.x, t.z);
       if (t.walls && !was) this.say('info', `The walls of ${t.name} are finished`, t.x, t.z);
     }
     for (const a of [...this.armies]) if (a.alive) this.moveArmy(a, d);
+    this.columns(d);
     this.meetings();
     for (const s of this.strategists) s?.update(d);
   }
@@ -417,7 +383,7 @@ export class Campaign {
     if (!forces[ds].length) forces[ds].push({ id: GARRISON, name: `${town!.name}'s watch`, units: [newUnit(0, 0.25)], from: back });
     const title = town ? `Assault on ${town.name}` : `Battle ${this.near(x, z)}`;
     const id = this.nextBattle++;
-    const battle = new Battle({ id, seed: 100 + Math.floor(this.random() * 1e6), place: this.realm.place(x, z), title, defender: ds, towers: town?.towers ?? 0, assault: !!town, walls: !!town?.walls, people: town?.pop, forces });
+    const battle = new Battle({ id, seed: 100 + Math.floor(this.random() * 1e6), place: this.realm.place(x, z), title, defender: ds, assault: !!town, built: town ?? undefined, plan: town?.id, forces });
     const s = new BattleSite(id, battle, x, z, town, factions, title);
     if (s.player && !this.strategists[BLUE]) s.hold = 10;
     this.battles.push(s);
@@ -437,20 +403,24 @@ export class Campaign {
   /** The ground around a town or an army at peace, with everybody who is there. */
   *visitSite(o: Town | Army): Generator<void, BattleSite> {
     const town = o instanceof Town ? o : null, owner = o instanceof Town ? o.owner : o.faction;
-    const here = town ? this.armies.filter((a) => a.faction === owner && a.state !== 'battle' && Math.hypot(a.x - town.x, a.z - town.z) < 24) : [o as Army];
+    const here = town ? this.resting(town) : [o as Army];
     const road = town ? this.roadFrom(town) : { x: o instanceof Army ? o.fx : 1, z: o instanceof Army ? o.fz : 0 };
-    const forces: Force[] = here.map((a) => ({ ...this.force(a, o.x, o.z), from: road }));
+    const forces: Force[] = town ? [] : here.map((a) => ({ ...this.force(a, o.x, o.z), from: road }));
     if (town?.garrison.length) forces.unshift({ id: GARRISON, name: `${town.name}'s garrison`, units: town.garrison.map((u) => ({ ...u, count: Math.round(u.count) })), from: road });
     const title = town ? town.name : `${(o as Army).name}'s army`;
     const seed = 5000 + o.id * 17 + (town ? 0 : 900 + Math.round(o.x / 40) * 31 + Math.round(o.z / 40)), place = this.realm.place(o.x, o.z);
     const terrain = yield* fieldTerrainSlowly({ seed, place, axis: road, town: town ? townOn(road) : null });
     yield;
-    const battle = new Battle({ id: -1, seed, place, terrain, people: town?.pop, title, defender: 0, towers: town?.towers ?? 0, assault: !!town, walls: !!town?.walls, visit: road, march: !town && (o as Army).state !== 'idle', forces: [forces, []] });
+    const battle = new Battle({ id: -1, seed, place, terrain, built: town ?? undefined, plan: town?.id, title, defender: 0, assault: !!town, visit: road, march: !town && (o as Army).state !== 'idle', forces: [forces, []] });
     const s = new BattleSite(-1, battle, o.x, o.z, town, [owner, -9], title);
     s.armies[0] = here.map((a) => a.id);
-    if (town) battle.levy(town.called, true);
+    if (town) battle.encamp(this.camps(town), true);
     return s;
   }
+  /** Armies camped at a town. */
+  resting(t: Town) { return this.armies.filter((a) => a.faction === t.owner && a.state === 'idle' && Math.hypot(a.x - t.x, a.z - t.z) < 24); }
+  /** Everybody under arms by a town, apart from its garrison. */
+  camps(t: Town): Camp[] { return [{ id: MUSTER, units: t.muster }, ...this.resting(t)]; }
   /** Which way the main road leaves a town. */
   roadFrom(t: Town): P2 {
     for (const l of ROAD_LINES) for (const [a, b] of [[l[0], l[4]], [l[l.length - 1], l[l.length - 5]]]) {
@@ -490,14 +460,12 @@ export class Campaign {
       this.say('result', `${s.title}: ${won ? 'victory' : 'defeat'}. ${s.report.text}`, s.x, s.z, { good: won, big: true });
     }
     if (t) {
-      t.pop *= wf === t.owner ? 0.97 : 0.88;
-      // breaches have to be mended
-      const holes = b.sim.ring?.breaches ?? 0;
-      if (holes) t.work = Math.max(0.2, 1 - holes * 0.25);
+      const r = b.sim.ring;
+      t.suffer(wf !== t.owner, r ? r.breaches - r.gaps : 0, b.burnt);
     }
     if (t && wf !== t.owner) {
       // taken: the attackers leave a small guard
-      t.owner = wf; t.garrison = [newUnit(0, 0.4), newUnit(2, 0.4)]; t.called = []; t.levies = Math.min(t.levies, 1); t.focus = 'taxes';
+      t.owner = wf; t.garrison = [newUnit(0, 0.4), newUnit(2, 0.4)]; t.muster = [];
       t.towers = Math.min(t.towers, b.sim.buildings.filter((q) => q.alive && q.type === BT.Tower).length);
       this.say('capture', won ? `${t.name} is ours` : `${FACTION_NAMES[wf]} has taken ${t.name}`, t.x, t.z, { good: won, big: lf === BLUE });
       if (t.id === CAPITAL[1 - wf]) {
@@ -505,8 +473,8 @@ export class Campaign {
         this.say('victory', won ? 'Korvath has fallen. Harrowmere is yours.' : 'Merrowgate has fallen. House Merrow is finished.', t.x, t.z, { big: true, good: won });
       }
     } else if (t) {
-      const left = b.survivors(win, GARRISON).filter((u) => u.count >= 8), n = t.called.length ? t.garrison.length : left.length;
-      t.garrison = left.slice(0, n); t.called = left.slice(n, n + t.maxLevies);
+      const left = b.survivors(win, GARRISON).filter((u) => u.count >= 8), n = t.muster.length ? t.garrison.length : left.length;
+      t.garrison = left.slice(0, n); t.muster = left.slice(n, n + WAIT);
     }
     for (const a of flee) this.retreat(a, s);
   }

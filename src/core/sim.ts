@@ -233,6 +233,9 @@ export class Village {
 }
 
 /** A peasant who walks to construction sites and builds or repairs. Not part of any battalion. */
+/** Something in the way that is not a Building. `kind` picks the model, `built` is how much of it stands (both up to the renderer). */
+export interface Obstacle { x: number; z: number; radius: number; yaw: number; kind: number; built: number; }
+
 export class Builder {
   alive = true;
   /** Previous tick's position (for smooth drawing). */
@@ -290,7 +293,7 @@ export class Sim {
   /** Town walls on this battlefield. */
   ring: WallRing | null = null;
   /** Houses and the like: soldiers step around them, nothing else. */
-  obstacles: { x: number; z: number; radius: number; yaw: number }[] = [];
+  obstacles: Obstacle[] = [];
   builders: Builder[] = [];
   private nextBuilderId = 0;
   /** Buildings waiting for a builder to start them. */
