@@ -136,7 +136,6 @@ export function battleControls(o: ControlOptions): Controls {
       for (const b of mine) {
         const root = el('div', 'card', cards);
         el('div', 'card-icon', root, UNIT_ICONS[b.type]);
-        el('div', 'card-num', root, `#${b.num}`);
         const count = el('div', 'card-count', root);
         const bar = el('div', 'card-bar', root);
         const fill = el('div', 'card-fill', bar);
@@ -170,7 +169,7 @@ export function battleControls(o: ControlOptions): Controls {
       c.root.classList.toggle('fighting', b.engageBat >= 0 || b.engageBld >= 0);
       c.count.textContent = String(b.count);
       c.rank.textContent = stars(b.rank);
-      c.root.title = `${UNIT_NAMES[b.type]} #${b.num} · ${RANK_NAMES[b.rank]} · ${b.kills} kills`;
+      c.root.title = `${b.count} of ${world.batSize(b.type)} ${UNIT_NAMES[b.type].toLowerCase()} · ${RANK_NAMES[b.rank]} · ${b.kills} kills`;
       c.wind.style.width = `${b.wind * 100}%`; c.wind.classList.toggle('low', b.wind < 0.3);
       c.grp.textContent = groupOf(b);
       c.fill.style.width = `${Math.min(100, (b.count / world.batSize(b.type)) * 100)}%`;
@@ -195,10 +194,10 @@ export function battleControls(o: ControlOptions): Controls {
       const p = view.project(b.cx, view.heightAt(b.cx, b.cz) + bannerTop(cam.dist), b.cz);
       if (!p) { if (l.style.display !== 'none') l.style.display = 'none'; continue; }
       if (l.style.display) l.style.display = '';
-      l.style.transform = `translate(${p.x | 0}px, ${p.y | 0}px)`;
+      l.style.transform = `translate(${p.x | 0}px, ${p.y | 0}px) translateX(-50%)`;
       const cls = 'blabel' + (b.selected ? ' selected' : '') + (b.forming ? ' forming' : '');
       if (l.className !== cls) l.className = cls;
-      const txt = `${UNIT_ICONS[b.type]} ${b.num}${b.rank ? ' <span class="rank">' + stars(b.rank) + '</span>' : ''}`;
+      const txt = `${UNIT_ICONS[b.type]} ${b.count}${b.rank ? ' <span class="rank">' + stars(b.rank) + '</span>' : ''}`;
       if (l.dataset.t !== txt) { l.dataset.t = txt; l.innerHTML = txt; }
     }
     for (const [id, l] of labels) if (!seen.has(id)) { l.remove(); labels.delete(id); }
@@ -253,7 +252,7 @@ export function battleControls(o: ControlOptions): Controls {
     const { bat, bld } = over, foe = (bat && bat.team !== 0) || bld, armed = selected().length > 0;
     const cur = foe && armed ? 'crosshair' : bat?.team === 0 ? 'pointer' : 'default';
     if (canvas.style.cursor !== cur) canvas.style.cursor = cur;
-    const t = bat ? `<b>${UNIT_NAMES[bat.type]}</b> ${bat.team === 0 ? '#' + bat.num : ''}${bat.rank ? ' ' + stars(bat.rank) : ''}<br>${bat.count} men · ${bat.kills} kills<br>${doing(bat)}${bat.team === 0 ? ' · ' + breath(bat) : ''}`
+    const t = bat ? `<b>${UNIT_NAMES[bat.type]}</b>${bat.rank ? ' ' + stars(bat.rank) : ''}<br>${bat.count} men · ${bat.kills} kills<br>${doing(bat)}${bat.team === 0 ? ' · ' + breath(bat) : ''}`
       : bld ? `<b>${BUILDING_STATS[bld.type].name}</b><br>${Math.round((bld.hp / bld.maxHp) * 100)}% standing${bld.type === BT.Wall ? '<br>only engines can break it' : ''}` : '';
     tip.classList.toggle('hidden', !t);
     if (!t) return;

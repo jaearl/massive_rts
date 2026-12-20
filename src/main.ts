@@ -97,7 +97,7 @@ function announce() {
   for (const b of world.batList) {
     if (b.team !== 0 || !b.rank) continue;
     const was = seenRank.get(b.id) ?? 0;
-    if (b.rank > was) { seenRank.set(b.id, b.rank); toast(`${UNIT_ICONS[b.type]} #${b.num} promoted: <b>${RANK_NAMES[b.rank]}</b> ${stars(b.rank)}`); }
+    if (b.rank > was) { seenRank.set(b.id, b.rank); toast(`${UNIT_ICONS[b.type]} ${b.count} men promoted: <b>${RANK_NAMES[b.rank]}</b> ${stars(b.rank)}`); }
   }
 }
 // ---------------------------------------------------------------- go

@@ -63,7 +63,6 @@ button.active { background: rgba(140, 108, 50, 0.95); border-color: var(--gold);
 .card.forming { opacity: 0.6; border-style: dashed; }
 .card.fighting::after { content: '⚔'; position: absolute; right: 2px; top: 0; color: var(--red); font-size: 10px; }
 .card-icon { font-size: 15px; color: var(--gold); line-height: 1.1; }
-.card-num { position: absolute; left: 3px; top: 1px; font-size: 9px; color: var(--muted); }
 .card-count { font-size: 11px; }
 .card-bar { height: 3px; background: rgba(255,255,255,0.12); border-radius: 2px; }
 .card-fill { height: 100%; background: var(--blue); border-radius: 2px; }
@@ -79,7 +78,7 @@ button.active { background: rgba(140, 108, 50, 0.95); border-color: var(--gold);
   .topbar { left: 246px; right: 186px; transform: none; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 }
 .labels { position: fixed; inset: 0; pointer-events: none; }
-.blabel { position: absolute; left: 0; top: 0; margin: -10px 0 0 -16px; padding: 0 5px; border-radius: 4px; font-size: 11px;
+.blabel { position: absolute; left: 0; top: 0; margin: -10px 0 0; padding: 0 5px; border-radius: 4px; font-size: 11px;
   background: rgba(40, 70, 130, 0.8); border: 1px solid rgba(160, 200, 255, 0.6); white-space: nowrap; }
 .blabel.selected { background: rgba(150, 130, 50, 0.9); border-color: #fff2a8; }
 .blabel.forming { opacity: 0.55; }
