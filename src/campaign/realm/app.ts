@@ -297,6 +297,7 @@ export class App {
         yield;
         const v = new Soldiers(b.sim);
         b.view = v;
+        if (b.grave) { v.piles = b.grave.piles; v.time = b.grave.time; }
         v.update(); self.seen.clear();
         yield;
         const d = b.spec.visit, road = !d ? null : b.town ? { ...b.town, dx: d.x, dz: d.z } : { x: 0, z: 0, dx: d.x, dz: d.z };
@@ -420,7 +421,7 @@ export class App {
   private close() {
     this.controls?.dispose(); this.controls = null;
     const w = this.watch;
-    if (w) { w.battle.view = null; const my = w.sideOf(BLUE); if (my >= 0) w.battle.captains[my].enabled = true; }
+    if (w) { const v = w.battle.view; if (v) w.battle.grave = { piles: v.piles, time: v.time }; w.battle.view = null; const my = w.sideOf(BLUE); if (my >= 0) w.battle.captains[my].enabled = true; }
     this.watch = null;
   }
 

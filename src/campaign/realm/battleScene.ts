@@ -32,6 +32,7 @@ export class BattleScene extends RealisticScene {
   declare private neutral: number;
   /** Wall, gatehouse, doors shut, doors open, rubble. */
   declare private walls: THREE.InstancedMesh[] | undefined;
+  declare private graves: WeakMap<object, { data: Float32Array; head: number }> | undefined;
   declare private houses: THREE.InstancedMesh | undefined;
   declare private housed: unknown;
   /** A road across the field (army visits) or out of the town gate. */
@@ -73,6 +74,8 @@ export class BattleScene extends RealisticScene {
    */
   *swap(game: Game, town: { x: number; z: number } | null, neutralSide: number, road: BattleScene['road'] = null): Generator<void> {
     this.road = road;
+    const was = this.graves?.get(this.sim);
+    if (was) was.head = this.corpseHead;
     this.sim = game.sim;
     this.view = game.view;
     this.town = town;
@@ -88,7 +91,11 @@ export class BattleScene extends RealisticScene {
       fx.teamCol[s].copy(s === neutralSide ? NEUTRAL_FLAG : this.flagCols[s]);
       fx.teamSel[s].copy(fx.teamCol[s]).lerp(new THREE.Color(1, 1, 0.75), 0.5);
     }
-    this.corpseData.fill(-1);
+    // every field keeps its own dead for as long as it exists
+    this.graves ??= new WeakMap();
+    const dead = this.graves.get(game.sim) ?? { data: new Float32Array(this.corpseData.length).fill(-1), head: 0 };
+    this.graves.set(game.sim, dead);
+    this.corpseData = dead.data; this.corpseHead = dead.head;
     this.mvB.fill(0); this.ftB.fill(0); this.shB.fill(0);
     this.heightAt = (x, z) => this.sim.terrain.height(x, z);
     yield;

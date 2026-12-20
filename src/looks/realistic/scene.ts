@@ -19,7 +19,9 @@ import { waterMaterial } from './water';
 const MAX_BLD = 400;
 const OCC_N = 512;
 /** The dead kept on the field, the floats kept for each (see takeDeaths), and how many may be falling at once. */
-const DEAD_MAX = 2500, DEAD = 22, FALL_MAX = 600;
+const DEAD_MAX = 7000, DEAD = 28, FALL_MAX = 600, PILED_MAX = 1500;
+/** How long the dead lie there (s of battle), how long they take to sink away, and how many of the oldest go early when there are too many. */
+const LIE = 300, SINK = 14, EARLY = 900;
 /** Distance (m, camera to tile edge) inside which trees use the detailed model. */
 const TREE_LOD = 110;
 
@@ -340,7 +342,7 @@ export class RealisticScene extends Scene3D {
       if (lod < 2) this.fallMeshes.push([]);
       this.lieMeshes.push([]);
       for (let ty = 0; ty < UNIT_TYPE_COUNT; ty++) {
-        if (lod < 2) this.fallMeshes[lod].push(this.mkDying(fallGeo(ty, lod), FALL_MAX, true));
+        if (lod < 2) this.fallMeshes[lod].push(this.mkDying(fallGeo(ty, lod), FALL_MAX + PILED_MAX, true));
         this.lieMeshes[lod].push(this.mkDying(fallGeo(ty, lod), DEAD_MAX, false));
       }
     }
@@ -611,7 +613,7 @@ export class RealisticScene extends Scene3D {
         if (!s.alive[i]) continue;
         const x = s.px[i] + (s.x[i] - s.px[i]) * alpha;
         const z = s.pz[i] + (s.z[i] - s.pz[i]) * alpha;
-        const y = this.heightAt(x, z);
+        const y = this.heightAt(x, z) + s.lift[i];
         if (p0.x * x + p0.y * y + p0.z * z + d0 < 0 || p1.x * x + p1.y * y + p1.z * z + d1 < 0 ||
             p2.x * x + p2.y * y + p2.z * z + d2 < 0 || p3.x * x + p3.y * y + p3.z * z + d3 < 0) continue;
         const ty = s.type[i];
@@ -626,6 +628,12 @@ export class RealisticScene extends Scene3D {
         const sc = ty === UT.Siege ? 1 : 0.95 + 0.09 * seed;
         const sy = ty === UT.Siege ? 1 : sc * (0.95 + 0.1 * ((seed * 7.31) % 1));
         writeYaw(mats[lod][ty], k, x, y, z, s.face[i], sc, sy);
+        const lean = s.lean[i];
+        if (lean > 0.02 || lean < -0.02) {
+          // bent into the climb, swaying as he looks for a foothold
+          const mt = mats[lod][ty], q = k * 16, f = s.face[i], sway = 0.35 * Math.abs(lean) * Math.sin(s.time * 4 + i);
+          mt[q + 4] = Math.sin(f) * lean + Math.cos(f) * sway; mt[q + 6] = Math.cos(f) * lean - Math.sin(f) * sway;
+        }
         const bi = s.bat[i];
         const b = w.bats[bi];
         const c = b && b.selected ? this.teamSel[s.team[i]] : this.teamCol[s.team[i]];
@@ -752,7 +760,8 @@ export class RealisticScene extends Scene3D {
   /**
    * Record the men who died since the last frame: how each goes down and how he stood at that moment.
    * Per man: x, z, yaw, time of death (-1 = none), team, type, seed, moving, fighting, shooting, kind, direction, strength,
-   * slope x, z and velocity x, z (both in his own frame), y, scale, height scale, selected, no animation.
+   * slope x, z and velocity x, z (both in his own frame), y, scale, height scale, selected, no animation,
+   * height and place on the heap: base, x, z, yaw; the share of him already sunk, and his share of bulk.
    */
   protected takeDeaths() {
     const s = this.view, cd = this.corpseData, R = Math.random;
@@ -760,6 +769,7 @@ export class RealisticScene extends Scene3D {
     for (const d of s.deaths) {
       const o = this.corpseHead * DEAD;
       this.corpseHead = (this.corpseHead + 1) % DEAD_MAX;
+      if (cd[o + 3] >= 0) s.piles.sink(cd[o + 23], cd[o + 24], cd[o + 25], cd[o + 5], (1 - cd[o + 26]) * cd[o + 27]); // his place is taken
       const seed = this.seeds[d.i], siege = d.type === UT.Siege, sc = siege ? 1 : 0.95 + 0.09 * seed;
       const c = Math.cos(d.face), n = Math.sin(d.face);
 
@@ -781,13 +791,22 @@ export class RealisticScene extends Scene3D {
         const rel = Math.atan2(Math.sin(ang - d.face), Math.cos(ang - d.face));
         ang = d.face + (rel < 0 ? -1 : 1) * Math.min(2, Math.max(0.8, Math.abs(rel)));
       }
+      const reach = d.type === UT.Cav ? 1.5 : kind === Fall.Flung ? 1.6 + 2.2 * power : 0.9, piles = s.piles;
+      // men stumble and go down over those who fell before them
+      if (!piles.empty && !siege && kind !== Fall.Flung) {
+        let best = piles.height(d.x + Math.sin(ang) * reach, d.z + Math.cos(ang) * reach) + 0.05, a0 = ang;
+        for (const e of [-1.1, -0.55, 0.55, 1.1]) { const h = piles.height(d.x + Math.sin(a0 + e) * reach, d.z + Math.cos(a0 + e) * reach); if (h > best && h < 1.4) { best = h; ang = a0 + e; } }
+      }
       const dx = Math.sin(ang), dz = Math.cos(ang);
 
       // the ground where he will come to lie: the shader follows this slope
-      const y = this.heightAt(d.x, d.z), reach = d.type === UT.Cav ? 1.5 : kind === Fall.Flung ? 1.6 + 2.2 * power : 0.9;
+      const y = this.heightAt(d.x, d.z);
       const ex = dx * reach + d.vx * 0.27, ez = dz * reach + d.vz * 0.27, el = Math.hypot(ex, ez) || 1, ux = ex / el, uz = ez / el;
       const y1 = this.heightAt(d.x + ex, d.z + ez), along = (y1 - y) / el, side = (this.heightAt(d.x + ex + uz * 0.8, d.z + ez - ux * 0.8) - y1) / 0.8;
-      const gx = ux * along + uz * side, gz = uz * along - ux * side;
+      const px = d.x + ex, pz = d.z + ez, rest = piles.lay(px, pz, ang, d.type);
+      // onto the heap: up along the way he falls, as steep as the bodies below him
+      const tilt = along + rest.along;
+      const gx = ux * tilt + uz * side, gz = uz * tilt - ux * side;
 
       cd[o] = d.x; cd[o + 1] = d.z; cd[o + 2] = d.face; cd[o + 3] = s.time; cd[o + 4] = d.team; cd[o + 5] = d.type;
       cd[o + 6] = seed; cd[o + 7] = this.mvB[d.i]; cd[o + 8] = this.ftB[d.i]; cd[o + 9] = this.shB[d.i];
@@ -797,6 +816,7 @@ export class RealisticScene extends Scene3D {
       cd[o + 17] = y; cd[o + 18] = sc; cd[o + 19] = siege ? 1 : sc * (0.95 + 0.1 * ((seed * 7.31) % 1));
       cd[o + 20] = this.sim.bats[d.bat]?.selected ? 1 : 0;
       cd[o + 21] = room-- > 0 ? 0 : 1;
+      cd[o + 22] = rest.y - rest.along * el; cd[o + 23] = rest.x; cd[o + 24] = rest.z; cd[o + 25] = ang; cd[o + 26] = 0; cd[o + 27] = rest.bulk;
     }
     s.deaths.length = 0;
   }
@@ -813,25 +833,33 @@ export class RealisticScene extends Scene3D {
     for (let k = 0; k < DEAD_MAX; k++) {
       const o = k * DEAD;
       if (cd[o + 3] < 0) continue;
-      const age = Math.max(0, now - cd[o + 3]);
-      if (age > 40) { cd[o + 3] = -1; continue; }
+      const age = Math.max(0, now - cd[o + 3]), X = cd[o + 23], Z = cd[o + 24];
+      // the oldest sink away, sooner when there is no room for more: always from the bottom of the heaps
+      const left = (k - this.corpseHead + DEAD_MAX) % DEAD_MAX;
+      const want = Math.min(1, Math.max((age - LIE) / SINK, age > FALL_TIME ? 1 - left / EARLY : 0)), had = cd[o + 26];
+      if (want > had && (want >= 1 || want - had > 0.04)) { s.piles.sink(X, Z, cd[o + 25], cd[o + 5], (want - had) * cd[o + 27]); cd[o + 26] = want; }
+      if (want >= 1) { cd[o + 3] = -1; continue; }
       const young = age < FALL_TIME && cd[o + 21] === 0;
       if (young) falling++;
       if (!pieces) continue;
-      const x = cd[o], z = cd[o + 1], y = cd[o + 17] - (age > 30 ? (age - 30) / 10 * 0.5 : 0);
+      const x = cd[o], z = cd[o + 1];
       let seen = true;
-      for (let p = 0; p < 4 && seen; p++) { const pn = pl[p].normal; seen = pn.x * x + pn.y * y + pn.z * z + pl[p].constant > -5; }
+      for (let p = 0; p < 4 && seen; p++) { const pn = pl[p].normal; seen = pn.x * x + pn.y * (cd[o + 17] + 0.7) + pn.z * z + pl[p].constant > -5; }
       if (!seen) continue;
+      const base = Math.max(0, cd[o + 22] - s.piles.sunk(X, Z)), over = age > FALL_TIME ? s.piles.height(X, Z) - base : 0;
+      if (over > 1) continue; // buried under the others
+      const y = cd[o + 17] + base * (young ? smooth(0.1, 1, age) : 1) - Math.max(0, want) * 0.4;
       const dd = (x - cp.x) ** 2 + (y - cp.y) ** 2 + (z - cp.z) ** 2;
       // far away nobody sees how a man falls: he just lies there
-      const set = young && dd < far2 ? 0 : 1, lod = dd < near2 ? 0 : set === 0 || dd < mid2 ? 1 : 2, ty = cd[o + 5], m = sets[set][lod][ty], n = cnt[set][lod][ty];
+      const heaped = base > 0.12 && dd < mid2 * 1.6; // heaps cast shadows
+      const set = (young && dd < far2) || (heaped && cnt[0][dd < near2 ? 0 : 1][cd[o + 5]] < PILED_MAX) ? 0 : 1, lod = dd < near2 ? 0 : set === 0 || dd < mid2 ? 1 : 2, ty = cd[o + 5], m = sets[set][lod][ty], n = cnt[set][lod][ty];
       if (n >= m.instanceMatrix.count) continue;
       cnt[set][lod][ty]++;
       writeYaw(m.instanceMatrix.array as Float32Array, n, x, y, z, cd[o + 2], cd[o + 18], cd[o + 19]);
       // team cloth is soiled and darkened toward the mud he lies in
-      const c = (cd[o + 20] && set === 0 ? this.teamSel : this.teamCol)[cd[o + 4]], mud = set === 0 ? smooth(0.6, FALL_TIME, age) : 1, f = 1 - 0.55 * mud, per = (m.userData.perMan as THREE.InstancedInterleavedBuffer).array as Float32Array, b = n * 16;
+      const c = (cd[o + 20] && young ? this.teamSel : this.teamCol)[cd[o + 4]], mud = young ? smooth(0.6, FALL_TIME, age) : 1, f = 1 - 0.55 * mud - 0.3 * smooth(0.3, 0.9, over), per = (m.userData.perMan as THREE.InstancedInterleavedBuffer).array as Float32Array, b = n * 16;
       for (let q = 0; q < 4; q++) { per[b + q] = cd[o + 6 + q]; per[b + 8 + q] = cd[o + 13 + q]; }
-      per[b + 4] = set === 0 ? age : 99; per[b + 5] = cd[o + 10]; per[b + 6] = cd[o + 11]; per[b + 7] = cd[o + 12];
+      per[b + 4] = young ? age : 99; per[b + 5] = cd[o + 10]; per[b + 6] = cd[o + 11]; per[b + 7] = cd[o + 12];
       per[b + 12] = c.r * f + 0.045 * mud; per[b + 13] = c.g * f + 0.036 * mud; per[b + 14] = c.b * f + 0.026 * mud;
     }
     this.falling = falling;

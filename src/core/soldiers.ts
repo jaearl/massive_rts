@@ -3,6 +3,7 @@
 // and the events from the sim. Nothing here feeds back into the simulation, so none of it is networked.
 import { BT, HALF, RUN, TICK, UNIT_STATS, UT } from './config';
 import { SpatialGrid } from './grid';
+import { Piles } from './piles';
 import type { Battalion, Sim, SimEvent } from './sim';
 
 /** What killed a man: a blow in melee, an arrow, a catapult stone, or being ridden down by charging cavalry. */
@@ -76,6 +77,10 @@ export class Soldiers {
   private shots = new Map<number, { x: number; z: number; sx: number; sz: number; stones: number[] }>();
   private rnd = Math.random;
   deaths: DeathEvent[] = [];
+  /** Heaps of the dead; whoever draws the dead lays them there. */
+  piles = new Piles();
+  /** How high each man stands on the dead (m), and how much he leans into the climb. */
+  lift: Float32Array; lean: Float32Array;
   /** Where catapult stones landed since the renderer last looked (cosmetic). */
   impacts: number[] = [];
 
@@ -93,6 +98,7 @@ export class Soldiers {
     this.max = m;
     this.alive = new Uint8Array(m); this.team = new Uint8Array(m); this.type = new Uint8Array(m); this.moving = new Uint8Array(m);
     this.bat = new Int32Array(m); this.slot = new Int32Array(m); this.cellIdx = new Int32Array(m);
+    this.lift = new Float32Array(m); this.lean = new Float32Array(m);
     this.x = new Float32Array(m); this.z = new Float32Array(m); this.px = new Float32Array(m); this.pz = new Float32Array(m);
     this.face = new Float32Array(m); this.rad = new Float32Array(m);
     this.vx = new Float32Array(m); this.vz = new Float32Array(m); this.sepMask = new Uint8Array(m);
@@ -146,7 +152,7 @@ export class Soldiers {
     this.x[i] = this.px[i] = x + (this.rnd() - 0.5) * 3;
     this.z[i] = this.pz[i] = z + (this.rnd() - 0.5) * 3;
     this.face[i] = Math.atan2(b.dx, b.dz);
-    this.vx[i] = 0; this.vz[i] = 0;
+    this.vx[i] = 0; this.vz[i] = 0; this.lift[i] = 0; this.lean[i] = 0;
     this.rad[i] = UNIT_STATS[b.type].radius;
     this.slot[i] = list.length;
     list.push(i);
@@ -370,11 +376,13 @@ export class Soldiers {
     }
 
     const X = this.x, Z = this.z, VX = this.vx, VZ = this.vz, ter = sim.terrain, mask = this.sepMask;
+    const heaps = this.piles.empty ? null : this.piles, kLift = 1 - Math.exp(-dt * 7);
     const kVel = Math.min(1, dt * 10), kFace = 1 - Math.exp(-dt * 6);
     for (const { b, v } of frames) {
       const list = this.lists.get(b.id)!;
       if (v.settled && !v.crowded) {
         for (const i of list) { this.px[i] = X[i]; this.pz[i] = Z[i]; mask[i] = 0; }
+        if (heaps) for (const i of list) { this.lift[i] += (heaps.height(X[i], Z[i]) * 0.9 - this.lift[i]) * kLift; this.lean[i] *= 1 - kLift; }
         continue;
       }
       let maxErr = 0, maxV = 0;
@@ -420,7 +428,17 @@ export class Soldiers {
         // steer toward the slot: speed proportional to distance (no overshoot), velocity eased (no snapping)
         const ex = gx - X[i], ez = gz - Z[i];
         const dist = Math.sqrt(ex * ex + ez * ez);
-        const maxS = spd * forest * (dist > 4 ? 1.5 : 1.15);
+        let maxS = spd * forest * (dist > 4 ? 1.5 : 1.15);
+        if (heaps) {
+          // up and over the dead: slow on the way up, unsure of foot on top
+          const h = heaps.height(X[i], Z[i]), v0 = Math.sqrt(VX[i] * VX[i] + VZ[i] * VZ[i]);
+          let up = 0;
+          if (v0 > 0.15) up = (heaps.height(X[i] + VX[i] / v0 * 0.6, Z[i] + VZ[i] / v0 * 0.6) - h) / 0.6;
+          if (h > 0.04 || up > 0.04) maxS *= Math.max(0.32, 1 / (1 + 0.8 * Math.min(h, 1) + 1.6 * Math.max(0, up)) * (0.85 + 0.15 * Math.sin(this.time * 5 + i * 1.7)));
+          this.lift[i] += (h * 0.9 - this.lift[i]) * kLift;
+          const want = Math.max(-0.22, Math.min(0.42, up * 0.45));
+          this.lean[i] += (want - this.lean[i]) * kLift;
+        }
         if (dist > maxErr) maxErr = dist;
         let wx = 0, wz = 0;
         if (dist > 0.02) { const s = Math.min(maxS, dist * 2.5) / dist; wx = ex * s; wz = ez * s; }

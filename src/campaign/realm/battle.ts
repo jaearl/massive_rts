@@ -7,6 +7,7 @@ import type { Soldiers } from '../../core/soldiers';
 import { LineSink, centroid, formArmy } from '../../core/tactics';
 import { Captain } from './captain';
 import type { Terrain } from '../../core/terrain';
+import type { Piles } from '../../core/piles';
 import { fieldTerrain, groundName } from './field';
 import type { P2, Place } from './map';
 
@@ -75,6 +76,8 @@ export class Battle {
   reason = '';
   /** Visual soldiers while somebody is watching. */
   view: Soldiers | null = null;
+  /** The dead left on the field when the player last looked away, and the time then. */
+  grave: { piles: Piles; time: number } | null = null;
   /** Interpolation between the last two ticks. */
   alpha = 0;
   /** CPU ms per tick, smoothed. */

@@ -274,6 +274,8 @@ const FIGHTING_RANKS = [2, 1, 1, 1, 1]; // pikes fight two ranks deep
 const RANGED_IN_MELEE = 0.35; // archers/siege are poor brawlers
 const MELEE_PACE = 1.35; // global melee lethality: higher = shorter, more decisive fights
 
+const FALLEN_CELL = 5, FALLEN_N = Math.ceil((2 * HALF) / FALLEN_CELL);
+
 export class Sim {
   readonly terrain: Terrain;
   readonly teams: Team[];
@@ -569,6 +571,7 @@ export class Sim {
       if (killer && killer.alive) this.addKills(killer, killed);
     }
     this.events.push({ k: 'death', bat: b.id, n: killed, melee });
+    this.strew(b, killed, melee);
     if (b.count === 0) { b.wounds = 0; if (!b.forming) this.removeBattalion(b); }
   }
 
@@ -821,6 +824,7 @@ export class Sim {
       this.checkPlans();
       if (this.econ) for (const t of this.teams) { this.tryPendingFound(t); this.tryPendingResearch(t); this.baseBuilder(t); }
       this.mergeRemnants();
+      if (++this.seconds % 10 === 0) this.bury();
     }
     if (this.econ) for (const t of this.teams) this.economy(t, dt);
     this.villageTimer += dt;
@@ -1133,6 +1137,26 @@ export class Sim {
   /** How fast the ground lets formations move (1 = open field). */
   protected goAt(x: number, z: number) { return 1 - this.terrain.forestAt(x, z) * 0.45; }
 
+  /** The fallen per square metre, on a coarse grid: formations slow down where they have to climb over them. */
+  private fallen = new Float32Array(FALLEN_N * FALLEN_N);
+  private strewn = 0;
+  private seconds = 0;
+  private bury() { for (let k = 0; k < this.fallen.length; k++) this.fallen[k] *= 0.97; }
+  private strew(b: Battalion, n: number, melee: boolean) {
+    const hw = b.frontage / 2, add = 1 / (FALLEN_CELL * FALLEN_CELL);
+    for (let k = 0; k < n; k++) {
+      // evenly along the front rank in a melee, anywhere in the block otherwise
+      const u = (++this.strewn * 0.618034) % 1, v = melee ? 0.05 : (this.strewn * 0.754878) % 1, l = (u * 2 - 1) * hw, d = v * b.depth;
+      const i = Math.floor((b.ax - b.dz * l - b.dx * d + HALF) / FALLEN_CELL), j = Math.floor((b.az + b.dx * l - b.dz * d + HALF) / FALLEN_CELL);
+      if (i >= 0 && j >= 0 && i < FALLEN_N && j < FALLEN_N) this.fallen[j * FALLEN_N + i] += add;
+    }
+  }
+  /** 1 on clear ground, down to 0.5 across heaps of the dead. */
+  climb(x: number, z: number) {
+    const i = Math.floor((x + HALF) / FALLEN_CELL), j = Math.floor((z + HALF) / FALLEN_CELL);
+    return i >= 0 && j >= 0 && i < FALLEN_N && j < FALLEN_N ? Math.max(0.5, 1 - this.fallen[j * FALLEN_N + i] * 0.6) : 1;
+  }
+
   /** Where to head next with town walls about; the men narrow their front to file through an opening. */
   private through(b: Battalion) {
     const r = this.ring!, w = r.way(b.team, b.ax, b.az, b.tx, b.tz, b.pass);
@@ -1157,7 +1181,7 @@ export class Sim {
     if (running) { b.wind -= dt / RUN.seconds; if (b.wind <= 0) { b.wind = 0; b.run = false; } } else if (b.wind < 1 && b.melee < 0) b.wind = Math.min(1, b.wind + dt / RUN.rest);
     if (!b.moving) return;
     const mods = this.teams[b.team].mods;
-    let spd = UNIT_STATS[b.type].speed * mods.speed * mods.speedT[b.type] * 0.92 * this.goAt(b.ax, b.az) * b.pace;
+    let spd = UNIT_STATS[b.type].speed * mods.speed * mods.speedT[b.type] * 0.92 * this.goAt(b.ax, b.az) * this.climb(b.ax, b.az) * b.pace;
     if (running) spd *= RUN.speed;
     if (b.melee >= 0) spd *= 0.25; // shoving
     const s = Math.min(d, spd * dt);

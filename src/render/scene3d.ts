@@ -403,7 +403,7 @@ export class Scene3D {
         if (!s.alive[i]) continue;
         const x = s.px[i] + (s.x[i] - s.px[i]) * alpha;
         const z = s.pz[i] + (s.z[i] - s.pz[i]) * alpha;
-        let y = this.heightAt(x, z);
+        let y = this.heightAt(x, z) + s.lift[i];
         // side planes only: near/far never cut soldiers at RTS camera heights
         if (p0.x * x + p0.y * y + p0.z * z + d0 < 0 || p1.x * x + p1.y * y + p1.z * z + d1 < 0 ||
             p2.x * x + p2.y * y + p2.z * z + d2 < 0 || p3.x * x + p3.y * y + p3.z * z + d3 < 0) continue;

@@ -264,6 +264,8 @@ Measurement: 13 minutes into a Hard-vs-Hard match, 21k soldiers, 1600×900 view.
 
 Running wears men out (the thin bar on the card), and winded men fight worse.
 
+**The dead** fall according to what killed them (a blow, an arrow, a stone, a cavalry charge) and stay on the field. Where many die they pile up into heaps, and the living have to climb over: men slow down on the way up, and whole formations slow down too, to half speed at worst. A breach choked with bodies helps the defenders. The oldest bodies sink away after 5 minutes of battle, or sooner once about 6,000 lie there.
+
 Three earlier takes on a live campaign where zooming out shows armies marching across a realm. With the dev server running, open:
 
 - `/oneworld.html`: One World. One 3.6 km map at one scale on one clock; zooming out is only a camera move.
