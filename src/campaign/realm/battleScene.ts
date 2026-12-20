@@ -24,11 +24,14 @@ const NEUTRAL_DEEP = new THREE.Color().setRGB(0.3, 0.235, 0.12), NEUTRAL_FLAG = 
 interface Puffs { update(dt: number): void; emit(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, s0: number, s1: number, a0: number, c: THREE.Color, drag?: number): void; }
 /** Heights of the houses (m) by kind, and of the main game's buildings by type. */
 const TALL = [5.8, 8.6, 4.6, 31.8], TALL_B = [17, 5, 8.5, 9, 8, 8, 9, 16];
+/** Spare colours for swapping sides about (see applyLight). */
+const SCRATCH = [0, 1].map(() => [new THREE.Color(), new THREE.Color()]);
+
 /** Meshes for what stands still in a town or a camp, after the houses, the yard, frames and scaffolding. */
 enum M { Frame = 5, Scaffold, Tent, Campfire, Timber, Crane, Debris, Pile, Garden, Well, Pen, Woodpile, Trestle, Ladder, Ram, RamLog, Tower, Longhouse, Hut, Gabled, Narrow, Merchant, Chapel, Barn, Bailey, Fence, Tree }
 /** Which house it is, by how far it has come and how it was laid out. */
 const houseMesh = (kind: number, look: number, k: number) => (kind === COTTAGE ? [COTTAGE, M.Longhouse, M.Hut, M.Narrow][look] : look === 3 ? ((k * 0.618) % 1 < 0.42 ? M.Merchant : M.Gabled) : TOWNHOUSE);
-const mostOf: Partial<Record<M, number>> = { [M.Longhouse]: 120, [M.Hut]: 304, [M.Gabled]: 90, [M.Narrow]: 120, [M.Merchant]: 70, [M.Chapel]: 1, [M.Barn]: 14, [M.Bailey]: 1, [M.Fence]: 1400, [M.Tree]: 260 };
+const mostOf: Partial<Record<M, number>> = { [M.Longhouse]: 120, [M.Hut]: 304, [M.Gabled]: 90, [M.Narrow]: 120, [M.Merchant]: 70, [M.Chapel]: 1, [M.Barn]: 14, [M.Bailey]: 1, [M.Fence]: 1400, [M.Tree]: 900 };
 /** Tilled land as a picture: this many dots across, over a square reaching this far from the town. */
 const CROP_N = 1024, CROP_R = 335;
 /** Meshes for what moves. */
@@ -49,6 +52,8 @@ export class BattleScene extends RealisticScene {
   declare private town: { x: number; z: number } | null;
   declare private flagCols: THREE.Color[];
   declare private neutral: number;
+  /** Whose each side is (BLUE 0, RED 1, NEUTRAL -1): its colours go by that. */
+  declare private factions: readonly number[];
   /** Wall, gatehouse, doors shut, doors open, rubble. */
   declare private walls: THREE.InstancedMesh[] | undefined;
   declare private graves: WeakMap<object, { data: Float32Array; head: number }> | undefined;
@@ -164,7 +169,8 @@ export class BattleScene extends RealisticScene {
    * Show another battle. A generator so the work can be spread over a few frames behind the clouds:
    * each step takes some tens of milliseconds.
    */
-  *swap(game: Game, town: { x: number; z: number } | null, neutralSide: number, road: BattleScene['road'] = null): Generator<void> {
+  *swap(game: Game, town: { x: number; z: number } | null, factions: readonly number[], road: BattleScene['road'] = null): Generator<void> {
+    const neutralSide = factions.indexOf(-1);
     this.road = road;
     const was = this.graves?.get(this.sim);
     if (was) was.head = this.corpseHead;
@@ -179,9 +185,9 @@ export class BattleScene extends RealisticScene {
     fx.wear.acc.fill(0); fx.wear.decay(0); fx.wear.upload();
     fx.dust.update(99); fx.sparks.update(99);
     this.flagCols ??= fx.teamCol.map((c) => c.clone());
-    this.neutral = neutralSide;
+    this.neutral = neutralSide; this.factions = factions;
     for (let s = 0; s < 2; s++) {
-      fx.teamCol[s].copy(s === neutralSide ? NEUTRAL_FLAG : this.flagCols[s]);
+      fx.teamCol[s].copy(factions[s] < 0 ? NEUTRAL_FLAG : this.flagCols[factions[s] ?? s]);
       fx.teamSel[s].copy(fx.teamCol[s]).lerp(new THREE.Color(1, 1, 0.75), 0.5);
     }
     // every field keeps its own dead for as long as it exists
@@ -228,10 +234,14 @@ export class BattleScene extends RealisticScene {
 
   protected applyLight(W: number) {
     super.applyLight(W);
-    const s = this.neutral;
-    if (s === undefined || s < 0) return;
-    this.teamCol[s].copy(NEUTRAL_DEEP);
-    this.teamSel[s].copy(NEUTRAL_DEEP).lerp(new THREE.Color(1, 1, 0.75), 0.55);
+    const F = this.factions;
+    if (!F) return;
+    const col = SCRATCH[0], sel = SCRATCH[1];
+    for (let i = 0; i < 2; i++) { col[i].copy(this.teamCol[i]); sel[i].copy(this.teamSel[i]); }
+    for (let s = 0; s < 2; s++) {
+      if (F[s] < 0) { this.teamCol[s].copy(NEUTRAL_DEEP); this.teamSel[s].copy(NEUTRAL_DEEP).lerp(new THREE.Color(1, 1, 0.75), 0.55); }
+      else if (F[s] !== s && col[F[s]]) { this.teamCol[s].copy(col[F[s]]); this.teamSel[s].copy(sel[F[s]]); }
+    }
   }
 
   render(alpha: number, dt: number, cam: { x: number; z: number; dist: number; yaw: number }) {
@@ -339,6 +349,17 @@ export class BattleScene extends RealisticScene {
     else if (o.kind === CROFT) {
       // a fence on one side (the neighbour has the other) and across the far end; beds by the house, fruit trees further down
       const W = o.long!, D = o.deep!, n = Math.max(1, Math.round(D / 4)), m = Math.max(1, Math.round(W / 4));
+      if (o.look! >= 3) {
+        // an orchard or a paddock inside the walls, fenced all round
+        for (const s of [-1, 1]) {
+          for (let i = 0; i < n; i++) { const [x, z] = near(o, (s * W) / 2, ((i + 0.5) / n - 0.5) * D); put(M.Fence, x, z, o.yaw + Math.PI / 2, D / n / 4, 1, 1, q); }
+          for (let i = 0; i < m; i++) { if (s > 0 && i === m >> 1) continue; const [x, z] = near(o, ((i + 0.5) / m - 0.5) * W, (s * D) / 2); put(M.Fence, x, z, o.yaw, W / m / 4, 1, 1, q); }
+        }
+        if (o.look === 4) { const [x, z] = near(o, W * 0.2, -D * 0.25); put(M.Pen, x, z, o.yaw, 1, 1, 1, q); return; }
+        const a = Math.max(1, Math.floor((W - 3) / 6.5)), b = Math.max(1, Math.floor((D - 3) / 6.5));
+        for (let i = 0; i < a; i++) for (let j = 0; j < b; j++) { const h = (q * 13 + i * 0.618 + j * 0.382) % 1, [x, z] = near(o, ((i + 0.5) / a - 0.5) * (W - 3) + (h - 0.5) * 1.2, ((j + 0.5) / b - 0.5) * (D - 3)); put(M.Tree, x, z, h * 6, 0.8 + h * 0.35, 0.75 + ((h * 7) % 1) * 0.4, 0.8 + h * 0.35, h); }
+        return;
+      }
       if (q < 0.85) for (let i = 0; i < n; i++) { const [x, z] = near(o, -W / 2, ((i + 0.5) / n - 0.5) * D); put(M.Fence, x, z, o.yaw + Math.PI / 2, D / n / 4, 1, 1, q); }
       for (let i = 0; i < m; i++) { const [x, z] = near(o, ((i + 0.5) / m - 0.5) * W, -D / 2); put(M.Fence, x, z, o.yaw, W / m / 4, 1, 1, q); }
       if (o.look! < 0) return;

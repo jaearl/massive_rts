@@ -23,7 +23,7 @@ export interface HousePlot extends Lot { /** Which model (see LOOKS). */ look: n
 /** The strip of land behind a house. */
 export interface Croft extends Lot { house: HousePlot; /** 0 beds, 1 ploughed, 2 animals. */ use: number; }
 /** One furlong of the open fields: a bundle of strips, all with the same crop. 0 ploughed, 1 green, 2 ripe. */
-export interface Field { l: number; f: number; face: number; w: number; d: number; crop: number; /** A small close inside the walls, tilled once there are walls. */ inner?: boolean; }
+export interface Field { l: number; f: number; face: number; w: number; d: number; /** 0 ploughed, 1 green, 2 ripe, 3 garden beds, 4 orchard, 5 paddock. */ crop: number; /** A small close inside the walls, tilled once there are walls. */ inner?: boolean; }
 export interface TownPlan { /** Where the wall will run. */ line: Outline; nodes: Node[]; /** Where each road leaves the town. */ gates: number[]; market: number[]; works: Lot[]; church: Lot; castle: Lot | null; houses: HousePlot[]; crofts: Croft[]; wells: Lot[]; fields: Field[]; }
 
 /** Houses by look: cottage, longhouse, small cottage, and the narrow town house with its gable to the street. Front and depth in metres. */
@@ -296,12 +296,20 @@ function lay(id: number, castled: boolean, needs: Need[]): TownPlan {
     for (let n = 0; n < 5 && !ok; n++) { ok = !around(ways, o, Math.hypot(o.w, o.d) / 2 + 4, (q) => q.half > 2.4 && off(o, q.l, q.f) < 3.5); if (!ok) { const near = nodes[closest([...main, ...roads.flat()], o.l, o.f)], k = Math.hypot(o.l - near.l, o.f - near.f) || 1; o.l += ((o.l - near.l) / k) * 5; o.f += ((o.f - near.f) / k) * 5; o.w -= 8; o.d -= 8; } }
     if (ok) fields.push({ l: o.l, f: o.f, face: o.face, w: o.w, d: o.d, crop: Math.floor(r() * 3) });
   }
-  const big = [...works.filter((_, i) => needs[i].like >= 0), church, ...(castle ? [castle] : [])], closes: Lot[] = [];
-  for (let k = 0; k < 500; k++) {
-    const a = r() * Math.PI * 2, d = 40 + r() * 115, n = nodes[closest(nodes.map((_, i) => i), Math.sin(a) * d, Math.cos(a) * d)], w = 15 + r() * 11, e = 20 + r() * 14;
-    const o: Lot = { l: Math.sin(a) * d, f: Math.cos(a) * d, face: Math.atan2(n.l - Math.sin(a) * d, n.f - Math.cos(a) * d), w, d: e, node: 0, cost: 0 }, R = Math.hypot(w, e) / 2;
-    if (rim(o.l, o.f) > EDGE + 3 - R || around(ways, o, R + 4, (q) => q.half > 2.4 && off(o, q.l, q.f) < q.half + 1.5) || [...big, ...closes].some((q) => clash({ ...o, w: w + 2, d: e + 2 }, q))) continue;
-    closes.push(o); fields.push({ l: o.l, f: o.f, face: o.face, w, d: e, crop: Math.floor(r() * 4), inner: true });
+  // workshops go up later and take the ground then (see Battle.till); church and castle are there from the first
+  const big = [church, ...(castle ? [castle] : [])], closes: Lot[] = [], early = houses.slice(0, Math.floor(houses.length * 0.4));
+  // inside the walls, ground not built on yet: gardens, orchards, paddocks
+  for (let k = 0; k < 1600; k++) {
+    const a = r() * Math.PI * 2, d = 30 + r() * 140, l = Math.sin(a) * d, f = Math.cos(a) * d;
+    if (rim(l, f) > -16) continue;
+    const n = nodes[closest(nodes.map((_, i) => i), l, f)], face = Math.atan2(n.l - l, n.f - f), u = r();
+    // as big as the gap allows
+    for (let w = 24 + r() * 22, e = 30 + r() * 30, t = 0; t < 5; t++, w *= 0.82, e *= 0.82) {
+      const o: Lot = { l, f, face, w, d: e, node: 0, cost: 0 }, R = Math.hypot(w, e) / 2;
+      if (w < 13 || Math.max(...corners(o).map(([l, f]) => rim(l, f))) > -9 || around(ways, o, R + 4, (q) => q.half > 2.4 && off(o, q.l, q.f) < q.half + 1.5) || [...big, ...closes].some((q) => clash({ ...o, w: w + 2, d: e + 2 }, q)) || early.some((h) => Math.abs(h.l - o.l) < R + 8 && Math.abs(h.f - o.f) < R + 8 && over(o, h.l, h.f, 4.5))) continue;
+      closes.push(o); fields.push({ l, f, face, w, d: e, crop: u < 0.3 ? 4 : u < 0.45 ? 5 : Math.floor(r() * 4), inner: true });
+      break;
+    }
   }
   fields.sort((p, q) => Math.hypot(p.l, p.f) - Math.hypot(q.l, q.f));
   return { line, nodes, gates: [main[main.length - 1], main[0], roads[0][roads[0].length - 1], roads[1][roads[1].length - 1]], market, works, church, castle, houses, crofts, wells, fields };

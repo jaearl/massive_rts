@@ -307,14 +307,14 @@ export class Battle {
     // the heart of the place: a castle at the edge, or the church by the market
     const keep = w.buildings.find((b) => b.type === BT.Keep && b.team === this.defender)!, home = this.castle ? lot(P.castle!) : church;
     this.keep = keep; keep.x = home.x; keep.z = home.z; keep.fx = Math.sin(home.yaw); keep.fz = Math.cos(home.yaw);
-    if (this.castle) { keep.size = KEEP_SIZE; keep.x -= keep.fx * 4; keep.z -= keep.fz * 4; this.wear(home.node); w.trod.push({ x: home.x, z: home.z, r: 19, k: 0.75 }); w.obstacles.push({ x: home.x, z: home.z, radius: 0, yaw: home.yaw, kind: BAILEY, built: 1, hp: 1, fire: 0 }); }
+    if (this.castle) { keep.size = KEEP_SIZE; keep.x -= keep.fx * 4; keep.z -= keep.fz * 4; this.wear(home.node); w.trod.push({ x: home.x, z: home.z, r: 19, k: 0.75 }); w.obstacles.push({ x: home.x, z: home.z, radius: 0, yaw: home.yaw, kind: BAILEY, built: 1, hp: 1, fire: 0 }); w.court = { x: home.x, z: home.z, fx: Math.sin(home.yaw), fz: Math.cos(home.yaw), h: 22, gate: 7.4 }; }
     else { keep.size = 1.2; keep.look = 0; keep.atkCd = Infinity; this.wear(home.node); }
     // the road people came by
     this.wear(P.gates[0]); this.wear(P.gates[1]);
   }
 
   private strips: (P2 & { yaw: number; w: number; d: number; use: number; house: number; /** The house that will be built on it (-1: none). */ until: number; o: Obstacle | null })[] = [];
-  private fields: (P2 & { yaw: number; w: number; d: number; crop: number; f: Field })[] = [];
+  private fields: (P2 & { yaw: number; w: number; d: number; crop: number; f: Field; /** The fence (and trees) of an orchard or paddock. */ o?: Obstacle | null })[] = [];
   private tilled = '';
   /** Which fields are worked: more people, more land; what has been built on is no field any more. */
   private till(g: Built) {
@@ -325,15 +325,26 @@ export class Battle {
     w.crops = [];
     this.land = [];
     let big = 0;
+    const lanes = [...this.used].map((k) => P.nodes[k]); // a garden gives way to a street run through it
     for (const q of this.fields) {
       const f = q.f, d = P.line.rim(f.l, f.f), R = Math.hypot(f.w, f.d) / 2;
-      if (!!f.inner !== (g.wall > 0 && d < 0) || (!f.inner && big++ >= most)) continue;
-      if (g.wall > 0 && Math.abs(d) < R + 7) continue;
-      if (H.some((h) => Math.abs(h.l - f.l) < R + 8 && Math.abs(h.f - f.f) < R + 8 && over(f, h.l, h.f, f.inner ? 4.5 : 6)) || W.some((h) => over(f, h.l, h.f, 10)) || over(f, P.church.l, P.church.f, 18)) continue;
-      w.crops.push({ x: q.x, z: q.z, yaw: q.yaw, w: q.w, d: q.d, crop: q.crop });
+      const used = !(!!f.inner !== (g.wall > 0 && d < 0) || (!f.inner && big++ >= most) || (g.wall > 0 && !f.inner && Math.abs(d) < R + 7) || H.some((h) => Math.abs(h.l - f.l) < R + 8 && Math.abs(h.f - f.f) < R + 8 && over(f, h.l, h.f, f.inner ? 4.5 : 6)) || W.some((h) => over(f, h.l, h.f, 10)) || over(f, P.church.l, P.church.f, 18) || (!!f.inner && lanes.some((n) => over(f, n.l, n.f, n.half + 2))));
+      if (q.crop >= 4) {
+        // an orchard or a paddock: a fence all round, and trees or a pen in it
+        if (used && !q.o) w.obstacles.push(q.o = { x: q.x, z: q.z, radius: 0, yaw: q.yaw, kind: CROFT, look: q.crop - 1, built: 1, hp: 1, fire: 0, long: q.w, deep: q.d });
+        else if (!used && q.o) { const o = q.o; w.obstacles = w.obstacles.filter((p) => p !== o); q.o = null; }
+      }
+      if (!used) continue;
+      if (q.crop < 4) w.crops.push({ x: q.x, z: q.z, yaw: q.yaw, w: q.w, d: q.d, crop: q.crop });
       this.land.push({ x: q.x, z: q.z, r: Math.min(q.w, q.d) * 0.4 });
     }
-    for (const q of this.strips) { if (q.house >= this.begun) break; if (q.use < 2) w.crops.push({ x: q.x, z: q.z, yaw: q.yaw, w: q.w - 0.8, d: q.d - 0.8, crop: q.use ? 0 : 3 }); }
+    for (const q of this.strips) {
+      if (q.house < this.begun) { if (q.use < 2) w.crops.push({ x: q.x, z: q.z, yaw: q.yaw, w: q.w - 0.8, d: q.d - 0.8, crop: q.use ? 0 : 3 }); continue; }
+      // inside the walls the plots are marked out long before anyone builds on them, and dug as gardens meanwhile
+      if (g.wall <= 0 || q.house > this.begun + 120 || !this.sim.ring?.inside(q.x, q.z)) continue;
+      const h = (q.house * 0.618) % 1;
+      if (h < 0.8) w.crops.push({ x: q.x, z: q.z, yaw: q.yaw, w: q.w - 1.2, d: q.d - 1.2, crop: h < 0.35 ? 3 : h < 0.6 ? 0 : 1 });
+    }
   }
   private land: Site[] = [];
 

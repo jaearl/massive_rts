@@ -184,6 +184,8 @@ export class Battalion {
   fire = true;
   /** Normal width while the men squeeze through a gate (0 = not doing that), and the opening they are using. */
   wide = 0;
+  /** Narrowed to file through the castle gate (see `courtWay`). */
+  squeeze = false;
   pass = -1;
   /** Standing within the town walls. */
   inside = false;
@@ -342,6 +344,8 @@ export class Sim {
   sites: Site[];
   /** Town walls on this battlefield. */
   ring: WallRing | null = null;
+  /** A castle courtyard: walls `h` metres each way from its middle, and a gate `gate` metres wide in the side that faces (fx, fz). */
+  court: { x: number; z: number; fx: number; fz: number; h: number; gate: number } | null = null;
   /** Houses and the like: soldiers step around them, nothing else. */
   obstacles: Obstacle[] = [];
   /** Nobody fights (somebody came to look at a siege). `spare`: nothing is wrecked any more, the town has fallen. */
@@ -1287,16 +1291,57 @@ export class Sim {
       const fit = Math.max(1, Math.floor((r.half(w.pass) * 2) / b.spacing));
       if (!b.wide && b.width > fit) { b.wide = b.width; b.width = fit; }
       this.turnToward(b, w.x - b.ax, w.z - b.az, 0.16);
-    } else if (b.wide && (r.inside(b.ax - b.dx * b.depth, b.az - b.dz * b.depth) === r.inside(b.ax, b.az) || b.melee >= 0)) {
+    } else if (b.wide && !b.squeeze && (r.inside(b.ax - b.dx * b.depth, b.az - b.dz * b.depth) === r.inside(b.ax, b.az) || b.melee >= 0)) {
       b.width = b.wide; b.wide = 0;
       if (b.mode === 'move') { b.dx = b.odx; b.dz = b.odz; }
     }
     return { tx: w.x, tz: w.z };
   }
 
+  /** Round the castle courtyard, or in and out by its gate. */
+  private courtWay(b: Battalion, tx: number, tz: number) {
+    const c = this.court!, H = c.h + 1.5, g = c.gate / 2 - 1;
+    const loc = (x: number, z: number) => [(x - c.x) * c.fz - (z - c.z) * c.fx, (x - c.x) * c.fx + (z - c.z) * c.fz];
+    const at = (u: number, v: number) => ({ tx: c.x + c.fz * u + c.fx * v, tz: c.z - c.fx * u + c.fz * v });
+    const [au, av] = loc(b.ax, b.az), [tu, tv] = loc(tx, tz), inA = Math.abs(au) < H && Math.abs(av) < H, inT = Math.abs(tu) < c.h - 1 && Math.abs(tv) < c.h - 1;
+    /** Does the way from a to p run through the walls? */
+    const shut = (u0: number, v0: number, u1: number, v1: number) => {
+      let lo = 0, hi = 1;
+      for (const [p, q] of [[u0, u1], [v0, v1]]) {
+        const d = q - p;
+        if (Math.abs(d) < 1e-9) { if (Math.abs(p) >= H) return false; continue; }
+        let a = (-H - p) / d, e = (H - p) / d;
+        if (a > e) [a, e] = [e, a];
+        lo = Math.max(lo, a); hi = Math.min(hi, e);
+        if (lo >= hi) return false;
+      }
+      return true;
+    };
+    /** Outside: straight there, or by whichever corner is shorter. */
+    const round = (pu: number, pv: number) => {
+      if (!shut(au, av, pu, pv)) return at(pu, pv);
+      let best = at(pu, pv), bd = Infinity;
+      for (const su of [-1, 1]) for (const sv of [-1, 1]) {
+        const cu = su * (H + 5), cv = sv * (H + 5), d = Math.hypot(cu - au, cv - av) + Math.hypot(pu - cu, pv - cv);
+        if (d < bd && !shut(au, av, cu, cv)) { bd = d; best = at(cu, cv); }
+      }
+      return best;
+    };
+    const [ru, rv] = loc(b.ax - b.dx * b.depth, b.az - b.dz * b.depth), inR = Math.abs(ru) < H && Math.abs(rv) < H, crossing = inA !== inT;
+    const near = (crossing && Math.abs(av - c.h) < 16 && Math.abs(au) < H + 6) || (inR !== inA && Math.abs(rv - c.h) < 20)
+      || (b.squeeze && !(inA && inR && (inT || !crossing)) && Math.hypot(au, av - c.h) < b.depth + 8); // until the column is through
+    if (near && !b.wide) { const fit = Math.max(1, Math.floor((c.gate - 1.5) / b.spacing)); if (b.width > fit) { b.wide = b.width; b.width = fit; b.squeeze = true; } }
+    else if (!near && b.squeeze) { b.width = b.wide; b.wide = 0; b.squeeze = false; }
+    if (!crossing) return inA ? { tx, tz } : round(tu, tv);
+    const lane = Math.abs(au) < g;
+    if (!inA) return lane && av > c.h - 3 && av < c.h + 12 ? at(Math.max(-g, Math.min(g, tu)) * 0.3, c.h - 9) : round(0, c.h + 10);
+    return lane && av > c.h - 10 ? at(0, c.h + 11) : at(0, c.h - 9);
+  }
+
   private move(b: Battalion, dt: number) {
     if (this.ring && (b.aloft || b.dock || b.post === b.post) && stepWall(this, b, dt)) return;
-    const way = this.ring ? this.through(b) : b;
+    let way: { tx: number; tz: number } = this.ring ? this.through(b) : b;
+    if (this.court) way = this.courtWay(b, way.tx, way.tz);
     const dx = way.tx - b.ax, dz = way.tz - b.az;
     const d = Math.hypot(dx, dz);
     b.moving = d > 0.05;

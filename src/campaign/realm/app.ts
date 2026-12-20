@@ -103,7 +103,7 @@ export class App {
     const v = new Soldiers(b.sim);
     v.update(); seat(v, b.sim.batList);
     this.scene = new BattleScene(this.gameOf(b, v), this.fieldBox);
-    for (const _ of this.scene.swap(this.gameOf(b, v), b.town, 1)) { /* all at once here */ }
+    for (const _ of this.scene.swap(this.gameOf(b, v), b.town, [BLUE, NEUTRAL])) { /* all at once here */ }
     this.cam.x = b.town!.x; this.cam.z = b.town!.z;
     for (const d of [30, 90, 250, 430]) { this.cam.dist = d; this.placeFieldCam(); this.scene.render(0, 0.016, this.cam); }
   }
@@ -305,7 +305,7 @@ export class App {
         v.update(); self.seen.clear();
         yield;
         const d = b.spec.visit, road = !d ? null : b.town ? { ...b.town, dx: d.x, dz: d.z } : { x: 0, z: 0, dx: d.x, dz: d.z };
-        yield* self.scene.swap(self.gameOf(b, v), b.town, site.factions.indexOf(NEUTRAL), road);
+        yield* self.scene.swap(self.gameOf(b, v), b.town, site.factions, road);
         self.watch = site;
         self.seatNew();
       })(),

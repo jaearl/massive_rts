@@ -657,6 +657,12 @@ export class Soldiers {
       const n = Math.max(2, Math.round(o.long / o.radius / 1.5)), yaw = o.yaw + (o.turned ? Math.PI / 2 : 0), cx = Math.cos(yaw), cz = -Math.sin(yaw), L = o.long - o.radius * 2;
       for (let k = 0; k < n; k++) { const u = (k / (n - 1) - 0.5) * L; solid.push({ x: o.x + cx * u, z: o.z + cz * u, radius: o.radius }); }
     }
+    // the castle courtyard's walls, all round but for the gate
+    const ct = this.sim.court;
+    if (ct && frames.some((f) => Math.hypot(f.cx - ct.x, f.cz - ct.z) < ct.h * 1.5 + f.r)) {
+      const H = ct.h, g = ct.gate / 2 + 0.6, put = (u: number, v: number) => solid.push({ x: ct.x + ct.fz * u + ct.fx * v, z: ct.z - ct.fx * u + ct.fz * v, radius: 1.2 });
+      for (let t = -H; t <= H + 0.01; t += 1.8) { put(t, -H); put(-H, t); put(H, t); if (Math.abs(t) > g) put(t, H); }
+    }
     for (const bl of solid) {
       const Rb = bl.radius + 0.4;
       for (const f of frames) {
