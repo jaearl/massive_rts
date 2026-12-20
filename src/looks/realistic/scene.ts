@@ -303,11 +303,11 @@ export class RealisticScene extends Scene3D {
 
   protected mkDying(geo: THREE.BufferGeometry, count: number, shadow: boolean) {
     const m = this.mk(geo, count, shadow);
-    for (const name of ['iFall', 'iMove']) {
-      const a = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
-      a.setUsage(THREE.DynamicDrawUsage);
-      geo.setAttribute(name, a);
-    }
+    // all per-man values in one buffer, so a mesh needs two uploads a frame: matrices and this
+    const buf = new THREE.InstancedInterleavedBuffer(new Float32Array(count * 16), 16);
+    buf.setUsage(THREE.DynamicDrawUsage);
+    for (const [name, size, at] of [['iData', 4, 0], ['iFall', 4, 4], ['iMove', 4, 8], ['iColor', 3, 12]] as [string, number, number][]) geo.setAttribute(name, new THREE.InterleavedBufferAttribute(buf, size, at));
+    m.userData.perMan = buf;
     m.material = this.dieMat;
     m.customDepthMaterial = this.dieDepth;
     // one invisible man in the first frames, so shaders and models are ready before the first death
@@ -336,10 +336,11 @@ export class RealisticScene extends Scene3D {
     this.bldMeshes = [];
     for (let bt = 0; bt < BUILDING_TYPE_COUNT; bt++) this.bldMeshes.push(this.mk(buildingGeo(bt), MAX_BLD));
     this.fallMeshes = []; this.lieMeshes = [];
-    for (const lod of [0, 1] as const) {
-      this.fallMeshes.push([]); this.lieMeshes.push([]);
+    for (const lod of [0, 1, 2] as const) {
+      if (lod < 2) this.fallMeshes.push([]);
+      this.lieMeshes.push([]);
       for (let ty = 0; ty < UNIT_TYPE_COUNT; ty++) {
-        this.fallMeshes[lod].push(this.mkDying(fallGeo(ty, lod), FALL_MAX, true));
+        if (lod < 2) this.fallMeshes[lod].push(this.mkDying(fallGeo(ty, lod), FALL_MAX, true));
         this.lieMeshes[lod].push(this.mkDying(fallGeo(ty, lod), DEAD_MAX, false));
       }
     }
@@ -724,7 +725,7 @@ export class RealisticScene extends Scene3D {
     this.arrows.count = na; this.arrows.instanceMatrix.needsUpdate = true;
     this.stones.count = ns; this.stones.instanceMatrix.needsUpdate = true;
 
-    this.drawDead(alpha, pieces, flush);
+    this.drawDead(alpha, pieces);
 
     // ---- villages
     if (this.flags) {
@@ -801,12 +802,12 @@ export class RealisticScene extends Scene3D {
   }
 
   /** The dying and the dead: men go down where they were hit, lie there and sink into the ground over time. */
-  protected drawDead(alpha: number, pieces: boolean, flush: (m: THREE.InstancedMesh, n: number) => void) {
+  protected drawDead(alpha: number, pieces: boolean) {
     const sets = [this.fallMeshes, this.lieMeshes];
     if (this.warm > 0) { this.warm--; return; }
     const s = this.view, cd = this.corpseData, cp = this.camera.position, pl = this.frustum.planes, H = this.renderer.domElement.clientHeight;
     const now = s.time - (1 - alpha) * s.step; // deaths follow the battle's clock: they slow down and pause with it
-    const near2 = (H * 0.055) ** 2, far2 = (H * 0.27) ** 2;
+    const near2 = (H * 0.03) ** 2, mid2 = (H * 0.1) ** 2, far2 = (H * 0.27) ** 2;
     const cnt = sets.map((ms) => ms.map((m) => m.map(() => 0)));
     let falling = 0;
     for (let k = 0; k < DEAD_MAX; k++) {
@@ -823,26 +824,22 @@ export class RealisticScene extends Scene3D {
       if (!seen) continue;
       const dd = (x - cp.x) ** 2 + (y - cp.y) ** 2 + (z - cp.z) ** 2;
       // far away nobody sees how a man falls: he just lies there
-      const set = young && dd < far2 ? 0 : 1, lod = dd < near2 ? 0 : 1, ty = cd[o + 5], m = sets[set][lod][ty], n = cnt[set][lod][ty];
+      const set = young && dd < far2 ? 0 : 1, lod = dd < near2 ? 0 : set === 0 || dd < mid2 ? 1 : 2, ty = cd[o + 5], m = sets[set][lod][ty], n = cnt[set][lod][ty];
       if (n >= m.instanceMatrix.count) continue;
       cnt[set][lod][ty]++;
       writeYaw(m.instanceMatrix.array as Float32Array, n, x, y, z, cd[o + 2], cd[o + 18], cd[o + 19]);
-      const at = m.geometry.attributes, col = at.iColor.array as Float32Array, dat = at.iData.array as Float32Array, fal = at.iFall.array as Float32Array, mov = at.iMove.array as Float32Array;
       // team cloth is soiled and darkened toward the mud he lies in
-      const c = (cd[o + 20] && set === 0 ? this.teamSel : this.teamCol)[cd[o + 4]], mud = set === 0 ? smooth(0.6, FALL_TIME, age) : 1, f = 1 - 0.55 * mud, a = n * 3, b = n * 4;
-      col[a] = c.r * f + 0.045 * mud; col[a + 1] = c.g * f + 0.036 * mud; col[a + 2] = c.b * f + 0.026 * mud;
-      for (let q = 0; q < 4; q++) { dat[b + q] = cd[o + 6 + q]; mov[b + q] = cd[o + 13 + q]; }
-      fal[b] = set === 0 ? age : 99; fal[b + 1] = cd[o + 10]; fal[b + 2] = cd[o + 11]; fal[b + 3] = cd[o + 12];
+      const c = (cd[o + 20] && set === 0 ? this.teamSel : this.teamCol)[cd[o + 4]], mud = set === 0 ? smooth(0.6, FALL_TIME, age) : 1, f = 1 - 0.55 * mud, per = (m.userData.perMan as THREE.InstancedInterleavedBuffer).array as Float32Array, b = n * 16;
+      for (let q = 0; q < 4; q++) { per[b + q] = cd[o + 6 + q]; per[b + 8 + q] = cd[o + 13 + q]; }
+      per[b + 4] = set === 0 ? age : 99; per[b + 5] = cd[o + 10]; per[b + 6] = cd[o + 11]; per[b + 7] = cd[o + 12];
+      per[b + 12] = c.r * f + 0.045 * mud; per[b + 13] = c.g * f + 0.036 * mud; per[b + 14] = c.b * f + 0.026 * mud;
     }
     this.falling = falling;
     sets.forEach((ms, e) => ms.forEach((l, lod) => l.forEach((m, ty) => {
       const n = cnt[e][lod][ty];
       m.visible = n > 0;
-      flush(m, n);
-      if (n) for (const name of ['iFall', 'iMove']) {
-        const a = m.geometry.getAttribute(name) as THREE.InstancedBufferAttribute;
-        a.clearUpdateRanges(); a.addUpdateRange(0, n * 4); a.needsUpdate = true;
-      }
+      m.count = n;
+      if (n) for (const a of [m.instanceMatrix, m.userData.perMan as THREE.InstancedInterleavedBuffer]) { a.clearUpdateRanges(); a.addUpdateRange(0, n * 16); a.needsUpdate = true; }
     })));
   }
 

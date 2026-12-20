@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BT, UT } from '../../core/config';
 import { Limb, PartBuilder, PartOpts, Rig, V3, Var } from './menBuilder';
 import { L } from './menTextures';
@@ -443,11 +444,48 @@ export function builderGeo() {
   return b.build();
 }
 
-/** The dying and the dead: the same men, horses and engines with extra joints, posed by menDying.ts. */
-export function fallGeo(type: number, lod: 0 | 1) {
-  if (type === UT.Cav) return cavalry(lod, true);
-  if (type === UT.Siege) return catapult(lod, true);
-  return lod === 0 ? footSoldier(type, true, true) : footSoldierMid(type, true);
+/** The dead from a distance: open tubes, but the same joints, so they lie exactly as they do up close. */
+function deadFar(type: number) {
+  const cav = type === UT.Cav, b = new PartBuilder(Rig.DyingHorse), y0 = cav ? 0.72 : 0;
+  if (cav) {
+    const coat = o(C.horse, { m: L.Horse, vk: Var.Coat, uv: 0.8 });
+    b.cyl(0.3, 0.3, 1.75, 5, { ...coat, pos: [0, 1.2, -0.02], rot: [Math.PI / 2, 0, 0] });
+    b.add(new THREE.CylinderGeometry(0.39, 0.39, 1.5, 5, 1, true, 1.15, Math.PI * 2 - 2.3), o(C.team, { m: L.Cloth, team: 1, uv: 0.5, pos: [0, 1.2, -0.04], rot: [Math.PI / 2, 0, 0] }));
+    const nk = { ...coat, limb: Limb.HorseHead, piv: [1.4, 0.6] as [number, number] };
+    b.seg([0, 1.35, 0.62], [0, 1.95, 1.0], 0.2, 0.12, 4, nk, true);
+    b.seg([0, 1.95, 0.98], [0, 1.6, 1.36], 0.12, 0.07, 4, nk, true);
+    for (const [limb, x, z, top] of [[Limb.HorseFL, -0.17, 0.5, 1.12], [Limb.HorseFR, 0.17, 0.5, 1.12], [Limb.HorseHL, -0.17, -0.55, 1.2], [Limb.HorseHR, 0.17, -0.55, 1.2]]) {
+      const leg = { ...coat, limb, piv: [top, z] as [number, number] };
+      b.seg([x, top, z], [x, 0.56, z], 0.12, 0.07, 3, leg, true);
+      b.seg([x, 0.6, z], [x, 0, z], 0.065, 0.06, 3, { ...leg, seg: 1 }, true);
+    }
+  }
+  b.rig = cav ? Rig.DyingRider : Rig.DyingMan;
+  const mail = type === UT.Sword || cav;
+  b.cyl(0.21, 0.27, 0.95, 5, o(C.team, { m: type === UT.Pike ? L.Quilt : L.Cloth, team: 1, pos: [0, 1.04 + y0, 0], scl: [1, 1, 0.8] }));
+  b.cyl(0.11, 0.08, 0.2, 4, o(C.skin, { m: L.Skin, vk: Var.Skin, pos: [0, 1.56 + y0, 0] }), true);
+  b.cyl(0.03, 0.14, 0.17, 5, o(type === UT.Archer ? 0x6a6a44 : C.steel, { m: type === UT.Archer ? L.Cloth : L.Steel, pos: [0, 1.71 + y0, 0] }), true);
+  for (const [sx, l, a] of [[-1, Limb.LegL, Limb.ArmL], [1, Limb.LegR, Limb.ArmR]] as [number, Limb, Limb][]) {
+    const leg = o(C.hose, { m: L.Cloth, vk: Var.Hose, limb: l }), arm = o(mail ? C.mail : type === UT.Pike ? C.gambeson : C.linen, { m: mail ? L.Mail : L.Cloth, team: mail ? 0 : 0.6, limb: a });
+    b.seg([sx * 0.1, HIP + y0, 0], [sx * 0.1, 0.46 + y0, 0], 0.09, 0.08, 3, leg, true);
+    b.seg([sx * 0.1, 0.5 + y0, 0], [sx * 0.1, y0, 0], 0.08, 0.07, 3, { ...leg, seg: 1 }, true);
+    b.seg([sx * 0.26, SHOULDER + y0, 0], [sx * 0.27, 1.12 + y0, 0], 0.07, 0.06, 3, arm, true);
+    b.seg([sx * 0.27, 1.15 + y0, 0], [sx * 0.27, 0.88 + y0, 0], 0.06, 0.055, 3, { ...arm, seg: 1 }, true);
+  }
+  if (type === UT.Pike) b.cyl(0.03, 0.03, 5.2, 3, o(C.wood, { m: L.Wood, limb: Limb.Pole, pos: [0.27, 2.5, 0.2] }), true);
+  else if (cav) b.cyl(0.035, 0.035, 3.7, 3, o(C.wood, { m: L.Wood, limb: Limb.Pole, pos: [0.3, 2.7, 0.2] }), true);
+  if (mail) b.box(0.52, 0.66, 0.05, o(C.team, { m: L.Wood, team: 1, limb: Limb.Shield, seg: SHIELD_SEG, pos: [-0.3, 1.05 + y0, 0.24], rot: [0, -0.35, 0] }));
+  return b.build();
+}
+
+/** The dying and the dead: the same men, horses and engines with extra joints, posed by menDying.ts (2: the dead only). */
+export function fallGeo(type: number, lod: 0 | 1 | 2) {
+  const near = Math.min(lod, 1) as 0 | 1;
+  const g = type === UT.Siege ? catapult(near, true) : lod === 2 ? deadFar(type) : type === UT.Cav ? cavalry(near, true) : lod === 0 ? footSoldier(type, true, true) : footSoldierMid(type, true);
+  // their pose is costly per vertex: share the vertices
+  const shared = mergeVertices(g);
+  shared.computeBoundingSphere();
+  return shared;
 }
 
 // ---------------------------------------------------------------------------------------------

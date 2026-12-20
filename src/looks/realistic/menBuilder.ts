@@ -86,10 +86,10 @@ export class PartBuilder {
   }
   ico(r: number, o: PartOpts, detail = 0) { return this.add(new THREE.IcosahedronGeometry(r, detail), o); }
   /** Limb segment between two points (a cylinder from a to b). */
-  seg(a: V3, b: V3, ra: number, rb: number, sides: number, o: PartOpts) {
+  seg(a: V3, b: V3, ra: number, rb: number, sides: number, o: PartOpts, open = false) {
     const va = new THREE.Vector3(...a), vb = new THREE.Vector3(...b);
     const len = va.distanceTo(vb);
-    const g = new THREE.CylinderGeometry(rb, ra, len, sides, 1, false);
+    const g = new THREE.CylinderGeometry(rb, ra, len, sides, 1, open);
     // cylinder y axis -> a->b direction
     const dir = vb.clone().sub(va).normalize();
     const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
