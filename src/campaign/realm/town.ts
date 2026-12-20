@@ -64,6 +64,10 @@ export class Town implements Built {
   /** The kinds its owner wants trained here; empty = whatever the war calls for. */
   picks: number[] = [];
   focus: Focus = 'even';
+  /** Where new battalions march (`town`: by which town that is, or -1). None: they wait here for an army. */
+  rally: { x: number; z: number; town: number } | null = null;
+  /** No road there at the moment; look again on this day. */
+  noRoad = 0;
   /** Battalions raised from this town and still in the field, the one in training included (kept up to date by the campaign). */
   raised = 0;
   battle = -1;
@@ -132,6 +136,6 @@ export class Town implements Built {
     this.works = Math.max(1, Math.floor(this.works) - burnt);
     this.wall = Math.max(0, this.wall - holes * 0.12);
     this.drill = 0; this.trainee = null;
-    if (taken) { this.picks = []; this.focus = 'even'; }
+    if (taken) { this.rally = null; this.picks = []; this.focus = 'even'; }
   }
 }

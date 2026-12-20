@@ -38,6 +38,9 @@ export class Army {
   repath = 0;
   /** Reinforcements on their way to this army (-1: an army of its own). */
   joins = -1;
+  /** New troops on their way to a rally point: the town they come from (-1: no), and where they are going. */
+  recruits = -1;
+  post: P2 | null = null;
   /** A beaten army gathering itself: 0 when it left the field, 1 when its men stand in ranks and take orders again. */
   rally = 1;
   /** Days that takes. */
@@ -73,6 +76,11 @@ export interface Report { title: string; won: boolean; text: string; }
 export class BattleSite {
   armies: [number[], number[]] = [[], []];
   report: Report | null = null;
+  /** The player's groups, and where they were looking, for when they come back. */
+  memory = { groups: Array.from({ length: 10 }, () => [] as number[]), locks: [] as Set<number>[] };
+  eye: { x: number; z: number; dist: number } | null = null;
+  /** The day it was decided, and where the winners stood. */
+  ended = 0;
   /** Real seconds the armies still take to draw up: time for the player to get there. */
   hold = 0;
   /** `factions`: who is behind each side of the simulation. */
@@ -175,6 +183,7 @@ export class Campaign {
       return `${a.name} will see to it as soon as the men have rallied${a.state === 'flee' ? `, in ${a.gather.toFixed(1)} days` : ''}.`;
     }
     if (this.blocker(a)) return null;
+    if (a.recruits >= 0) this.commission(a);
     const note = this.route(a, { kind, id, x, z });
     if (note === false) return 'There is no way there';
     a.joins = -1;
@@ -182,7 +191,7 @@ export class Campaign {
     return note;
   }
 
-  halt(a: Army) { if (this.blocker(a)) return; a.joins = -1; a.state = 'idle'; a.goal = null; a.path = []; }
+  halt(a: Army) { if (this.blocker(a)) return; if (a.recruits >= 0) this.commission(a); a.joins = -1; a.state = 'idle'; a.goal = null; a.path = []; }
 
   /** Find a road; if a hostile town bars every way, it becomes the target. False = no way at all. */
   private route(a: Army, goal: Goal): string | null | false {
@@ -251,14 +260,15 @@ export class Campaign {
   private train(t: Town, d: number) {
     const f = t.owner;
     if (f === NEUTRAL || t.battle >= 0) return;
-    const here = this.armies.find((a) => a.faction === f && a.state === 'idle' && a.units.length < MAX_BATS && Math.hypot(a.x - t.x, a.z - t.z) < 24);
+    if (t.rally) this.sendOut(t);
+    const here = t.rally ? undefined : this.armies.find((a) => a.faction === f && a.state === 'idle' && a.units.length < MAX_BATS && Math.hypot(a.x - t.x, a.z - t.z) < 24);
     if (here) while (t.muster.length && here.units.length < MAX_BATS) here.units.push(t.muster.shift()!);
-    else if (t.muster.length >= FORM && this.armiesOf(f).filter((a) => a.joins < 0).length < MAX_ARMIES) {
+    else if (!t.rally && t.muster.length >= FORM && this.armiesOf(f).filter((a) => a.joins < 0 && a.recruits < 0).length < MAX_ARMIES) {
       const a = this.newArmy(f, t.x + 9, t.z + 11);
       a.units = t.muster; t.muster = [];
       if (f === BLUE) this.say('muster', `${a.name} takes command of a new army at ${t.name}: ${a.units.length} battalions`, t.x, t.z);
     }
-    if (!here && t.muster.length >= FORM) this.reinforce(t);
+    if (!here && !t.rally && t.muster.length >= FORM) this.reinforce(t);
     if (!t.trainee) {
       if (t.muster.length >= WAIT || t.raised >= t.support) return;
       const ty = this.wanted(f, t);
@@ -271,10 +281,62 @@ export class Campaign {
     u.count = BAT_SIZE[u.type] * Math.min(1, 0.06 + t.drill / 0.5);
     if (t.drill >= 1) { u.count = BAT_SIZE[u.type]; t.muster.push(u); t.trainee = null; t.drill = 0; }
   }
+  /** Where a town's new troops go: a spot on the map, one of our towns, or null to keep them at home. Returns why not, or null. */
+  setRally(t: Town, to: P2 | Town | null): string | null {
+    let r: Town['rally'] = null;
+    const near = to && !(to instanceof Town) ? this.townAt(to.x, to.z, 14) : null, town = to instanceof Town ? to : near;
+    if (town && town !== t) {
+      if (town.owner !== t.owner) return `${town.name} is not ours: new troops cannot gather there.`;
+      r = { x: town.x + 9, z: town.z + 11, town: town.id };
+    } else if (to && !town) {
+      const p = this.realm.path(t, to);
+      if (!p) return 'There is no way there.';
+      const e = p[p.length - 1]; // clicked on water or a cliff: the nearest place men can stand
+      r = Math.hypot(e.x - to.x, e.z - to.z) > 5 ? { x: e.x, z: e.z, town: -1 } : { x: to.x, z: to.z, town: -1 };
+    }
+    t.rally = r; t.noRoad = 0;
+    // whoever is still on the road turns towards the new place
+    for (const a of this.armies) if (a.recruits === t.id && r) { a.post = { x: r.x, z: r.z }; if (!this.blocker(a)) this.march(a, a.post); }
+    return null;
+  }
+  private march(a: Army, p: P2) {
+    const ok = this.route(a, { kind: 'point', id: -1, x: p.x, z: p.z }) !== false && a.goal?.kind === 'point';
+    if (ok) a.state = 'march'; else { a.state = 'idle'; a.goal = null; a.path = []; }
+    a.repath = 0;
+    return ok;
+  }
+  private sendOut(t: Town) {
+    if (!t.muster.length || t.noRoad > this.day) return;
+    const a = new Army(this.nextArmy++, t.owner, `Recruits from ${t.name}`, t.x + 9, t.z + 11), r = t.rally!;
+    if (!this.march(a, r)) { t.noRoad = this.day + 1; return; } // an enemy town bars the road: wait
+    a.units = t.muster; t.muster = []; a.recruits = t.id; a.post = { x: r.x, z: r.z };
+    this.armies.push(a);
+  }
+  /** Recruits become an army of their own, with somebody to lead them. */
+  private commission(a: Army) {
+    const f = a.faction;
+    a.recruits = -1; a.post = null;
+    a.name = LEADERS[f][this.names[f]++ % LEADERS[f].length];
+  }
+  /** Recruits on the road, or just arrived: fall in with whoever is there, or wait there for the next ones. */
+  private recruit(a: Army, d: number) {
+    const p = a.post!;
+    if (Math.hypot(a.x - p.x, a.z - p.z) > 6) {
+      if (a.state === 'idle' && (a.repath += d) > 0.5) this.march(a, p);
+      return;
+    }
+    const o = this.townAt(p.x, p.z) ?? p;
+    const host = this.armiesOf(a.faction).filter((b) => b !== a && b.recruits < 0 && b.joins < 0 && b.state === 'idle' && b.units.length + a.units.length <= MAX_BATS && Math.hypot(b.x - o.x, b.z - o.z) < 24).sort((q, r) => Math.hypot(q.x - p.x, q.z - p.z) - Math.hypot(r.x - p.x, r.z - p.z))[0];
+    if (host) { host.units.push(...a.units); a.units = []; this.disband(a); return; }
+    const from = this.towns[a.recruits].name;
+    this.halt(a);
+    if (a.faction === BLUE) this.say('muster', `${a.name} takes command of the new troops from ${from} at the rally point`, a.x, a.z, { army: a.id });
+  }
   /** Two armies standing together become one (b joins a). */
   merge(a: Army, b: Army) {
     if (a === b || a.faction !== b.faction || this.blocker(a) || this.blocker(b) || Math.hypot(a.x - b.x, a.z - b.z) > 26) return false;
     if (a.units.length + b.units.length > MAX_BATS) return false;
+    if (a.recruits >= 0) this.commission(a);
     a.units.push(...b.units); b.units = [];
     this.disband(b);
     return true;
@@ -282,7 +344,7 @@ export class Campaign {
   /** Battalions with no army to wait for set out after the weakest one in the field. */
   private reinforce(t: Town) {
     const f = t.owner, coming = (a: Army) => this.armies.reduce((n, b) => n + (b.joins === a.id ? b.units.length : 0), a.units.length);
-    const to = this.armiesOf(f).filter((a) => a.joins < 0 && a.state !== 'flee' && coming(a) + t.muster.length <= MAX_BATS).sort((a, b) => coming(a) - coming(b) + (Math.hypot(a.x - t.x, a.z - t.z) - Math.hypot(b.x - t.x, b.z - t.z)) * 0.01)[0];
+    const to = this.armiesOf(f).filter((a) => a.joins < 0 && a.recruits < 0 && a.state !== 'flee' && coming(a) + t.muster.length <= MAX_BATS).sort((a, b) => coming(a) - coming(b) + (Math.hypot(a.x - t.x, a.z - t.z) - Math.hypot(b.x - t.x, b.z - t.z)) * 0.01)[0];
     if (!to) return;
     const a = this.newArmy(f, t.x + 9, t.z + 11);
     a.units = t.muster; t.muster = []; a.joins = to.id;
@@ -298,6 +360,7 @@ export class Campaign {
   /** Reinforcements on the road: catch up with their army and fall in. */
   private columns(d: number) {
     for (const a of [...this.armies]) {
+      if (a.recruits >= 0 && a.alive && a.state !== 'battle' && a.state !== 'flee') { this.recruit(a, d); continue; }
       if (a.joins < 0 || !a.alive || a.state === 'battle' || a.state === 'flee') continue;
       const to = this.army(a.joins);
       if (!to) {
@@ -412,7 +475,7 @@ export class Campaign {
       for (const s of this.battles) {
         if (Math.hypot(a.x - s.x, a.z - s.z) > JOIN) continue;
         const side = s.sideOf(a.faction);
-        if (side >= 0 && !s.battle.over && !s.battle.sides[side].routing) { this.join(s, a, side); break; }
+        if (side >= 0 && s.battle.canRelieve(side)) { this.join(s, a, side); break; }
       }
     }
     for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
@@ -444,7 +507,30 @@ export class Campaign {
 
   private enter(a: Army, s: BattleSite, side: number) { a.state = 'battle'; a.next = null; a.battle = s.id; a.path = []; a.goal = null; s.armies[side].push(a.id); }
 
+  /** Fields where a battle was decided lately. */
+  private fields: BattleSite[] = [];
+  /** A second enemy comes upon the winners before they have left the field: the same battle goes on, with everybody where they stood. */
+  private resume(p: Army, q: Army) {
+    this.fields = this.fields.filter((s) => this.day - s.ended < 2);
+    for (const s of this.fields) {
+      const win = s.battle.winner, won = s.armies[win].map((id) => this.army(id)).filter((a): a is Army => !!a);
+      const [a, e] = won.includes(p) ? [p, q] : [q, p];
+      if (!won.includes(a) || e.faction !== s.factions[1 - win] || won.some((b) => b.state === 'battle' || b.state === 'flee' || Math.hypot(b.x - s.x, b.z - s.z) > 14)) continue;
+      if (!s.battle.stands(win, new Map(won.map((b) => [b.id, b.units.length])))) continue;
+      this.fields.splice(this.fields.indexOf(s), 1);
+      s.battle.reopen(); s.report = null; s.armies = [[], []];
+      s.hold = s.player && !this.strategists[BLUE] ? 6 : 0;
+      this.battles.push(s);
+      for (const b of won) this.enter(b, s, win);
+      this.join(s, e, 1 - win);
+      if (s.player) this.say('battle', `${e.name}${e.faction === BLUE ? ' joins the fight' : ` of ${FACTION_NAMES[RED]} comes up`}: ${s.title} goes on`, s.x, s.z, { big: true, battle: s.id, good: e.faction === BLUE });
+      return true;
+    }
+    return false;
+  }
+
   private startBattle(att: Army, town: Town | null, def: Army | null) {
+    if (!town && def && this.resume(att, def)) return;
     const x = town ? town.x : (att.x + def!.x) / 2, z = town ? town.z : (att.z + def!.z) / 2;
     const df = town ? town.owner : def!.faction;
     // the player is always side 0 of the simulation; otherwise neutral is 0 and red is 1
@@ -472,6 +558,7 @@ export class Campaign {
   private join(s: BattleSite, a: Army, side: number) {
     const f = this.force(a, s.x, s.z);
     this.enter(a, s, side);
+    s.battle.relieve(side);
     s.battle.deploy(f, side, false);
   }
 
@@ -541,6 +628,11 @@ export class Campaign {
     if (t && wf !== t.owner) {
       // taken: the attackers leave a small guard
       t.owner = wf; t.garrison = [newUnit(0, 0.4), newUnit(2, 0.4)]; t.muster = [];
+      for (const q of this.towns) if (q.rally?.town === t.id && q.owner !== wf) {
+        for (const a of this.armies) if (a.recruits === q.id && !this.blocker(a)) this.halt(a);
+        q.rally = null;
+        if (q.owner === BLUE) this.say('info', `${t.name} is lost: new troops from ${q.name} stay at home`, q.x, q.z, { good: false });
+      }
       t.towers = Math.min(t.towers, b.sim.buildings.filter((q) => q.alive && q.type === BT.Tower).length);
       this.say('capture', won ? `${t.name} is ours` : `${FACTION_NAMES[wf]} has taken ${t.name}`, t.x, t.z, { good: won, big: lf === BLUE });
       if (t.id === CAPITAL[1 - wf]) {
@@ -552,6 +644,8 @@ export class Campaign {
       t.garrison = left.slice(0, n); t.muster = left.slice(n, n + WAIT);
     }
     for (const a of flee) this.retreat(a, s);
+    s.ended = this.day;
+    if (!t) { this.fields.push(s); if (this.fields.length > 3) this.fields.shift(); }
   }
 
   /** A beaten army makes for its nearest town and cannot be caught for a while. */

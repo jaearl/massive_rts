@@ -538,6 +538,7 @@ export class MapView {
     }
     // ---- troops waiting by their town
     for (const t of w.towns) {
+      if (t.rally && t.owner === BLUE) flag(t.rally.x, this.h(t.rally.x, t.rally.z), t.rally.z, S * (t === selTown ? 1.5 : 1.05), t.owner, t.id * 1.7);
       const ts = 0.75 + S * 0.42, fs = S * 1.25, gap = fs * 1.4;
       t.muster.forEach((u, i) => {
         for (let q = 0; q < 3; q++) {
@@ -565,7 +566,7 @@ export class MapView {
     }
     this.puffs.count = np; this.puffs.instanceMatrix.needsUpdate = true;
 
-    this.drawPaths(sel);
+    this.drawPaths(sel, selTown);
     // ---- rings
     const rings: [THREE.Mesh, Army | Town | null, number][] = [[this.ring, sel ?? selTown, 0.95], [this.ring2, over === sel || over === selTown ? null : over, 0.5]];
     for (const [m, o, op] of rings) {
@@ -589,7 +590,7 @@ export class MapView {
   }
 
   /** Marching orders as inked dashes with an arrow head. Enemy columns only show where they are heading next. */
-  private drawPaths(sel: Army | null) {
+  private drawPaths(sel: Army | null, town: Town | null) {
     const P = this.pathPos, C = this.pathCol, S = this.scale;
     let n = 0;
     const put = (x: number, z: number, r: number, g: number, b: number, a: number) => {
@@ -597,6 +598,14 @@ export class MapView {
       P[n * 3] = x; P[n * 3 + 1] = this.h(x, z) + 0.4; P[n * 3 + 2] = z;
       C[n * 4] = r; C[n * 4 + 1] = g; C[n * 4 + 2] = b; C[n * 4 + 3] = a; n++;
     };
+    if (town?.rally && town.owner === BLUE) {
+      // dots from the town to its rally point
+      const dx = town.rally.x - town.x, dz = town.rally.z - town.z, L = Math.hypot(dx, dz) || 1, ux = dx / L, uz = dz / L, q = S * 0.55;
+      for (let k = 9 * (0.75 + S * 0.42); k < L - S; k += S * 2) {
+        const x = town.x + ux * k, z = town.z + uz * k, p = [[x + ux * q, z + uz * q], [x - uz * q, z + ux * q], [x - ux * q, z - uz * q], [x + uz * q, z - ux * q]];
+        for (const i of [0, 1, 2, 0, 2, 3]) put(p[i][0], p[i][1], 0.95, 0.78, 0.3, 0.95);
+      }
+    }
     for (const a of this.world.armies) {
       if (a.state !== 'march' && a.state !== 'flee') continue;
       const v = this.vis.get(a.id);

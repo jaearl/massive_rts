@@ -397,7 +397,8 @@ export class Battle {
         const n = Math.round(l.u.count) - l.b.count;
         if (!l.b.forming && n > 0) { l.b.count += n; team.typeCount[l.b.type] += n; }
       } else {
-        l.leaving = gone.includes(l.camp) && l.camp !== MUSTER ? 'off' : 'home';
+        // a finished battalion marches off to its army or rally point; only recruits nobody wants go home
+        l.leaving = gone.includes(l.camp) || l.u.count >= BAT_SIZE[l.u.type] * 0.99 ? 'off' : 'home';
         l.b.forming = l.b.drill = false;
         if (l.leaving === 'off') w.orderMove(l.b, far.x + (l.b.ax - far.x) * 0.1, far.z + (l.b.az - far.z) * 0.1, d.x, d.z);
         else w.orderMove(l.b, t.x + d.x * 40, t.z + d.z * 40, -d.x, -d.z);
@@ -583,7 +584,33 @@ export class Battle {
       return;
     }
     // nobody could force a decision: the attackers give up
-    if (w.time > 840 && !this.sides[0].routing && !this.sides[1].routing) this.rout(1 - this.defender, 'Night falls: the attackers withdraw', true);
+    if (w.time - this.began > 840 && !this.sides[0].routing && !this.sides[1].routing) this.rout(1 - this.defender, 'Night falls: the attackers withdraw', true);
+  }
+  private began = 0;
+  /** Fresh troops reach a side that was on the run: the fight goes on. (A town that has fallen stays fallen.) */
+  canRelieve(side: number) { return !this.over && !(this.town && side === this.defender && this.sides[side].routing); }
+  relieve(side: number) {
+    const S = this.sides[side], w = this.sim;
+    if (!S.routing) return;
+    S.routing = S.orderly = false; S.routT = 0; w.teams[side].mods.speed = 1;
+    for (const b of w.batList) if (b.team === side && b.leaving) { b.leaving = false; w.orderHalt(b); }
+    S.brought = this.steady(side);
+  }
+  /** Can the winners, standing where the last fight left them, take on somebody new? `sizes`: battalions per army. */
+  stands(side: number, sizes: Map<number, number>) {
+    const n = new Map<number, number>();
+    for (const b of this.sim.batList) {
+      if (b.team !== side || b.deaf) return false;
+      if (b.count >= BAT_SIZE[b.type] * 0.08) { const id = this.owner.get(b.id)!; n.set(id, (n.get(id) ?? 0) + 1); }
+    }
+    return n.size === sizes.size && [...sizes].every(([id, k]) => n.get(id) === k);
+  }
+  /** The next enemy comes up on the same field: everybody stays where they are, the dead included. */
+  reopen() {
+    const w = this.sim;
+    this.over = false; this.winner = -1; this.reason = ''; this.began = w.time; w.turns.length = 0; this.slots.clear();
+    for (const b of [...w.batList]) { if (b.count < BAT_SIZE[b.type] * 0.08) this.depart(b); else { b.start = b.count; b.breaks = 0; b.morale = Math.min(1, b.morale + 0.25); } }
+    this.sides.forEach((S, i) => { S.routing = S.orderly = false; S.routT = 0; S.escaped.clear(); w.teams[i].mods.speed = 1; S.brought = this.strengthOf(i); S.men = this.menOf(i); if (!S.brought) S.forces = []; });
   }
   /** Battalions that broke or rallied since the last look. */
   private tell() {

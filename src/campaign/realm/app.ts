@@ -313,6 +313,7 @@ export class App {
 
   leave(to?: P2) {
     if (this.trans || this.mode !== 'battle' || !this.watch) return;
+    if (!this.watch.visit) { const f = this.cam; this.watch.eye = { x: this.aim?.x ?? f.x, z: this.aim?.z ?? f.z, dist: Math.min(f.goal, 345) }; }
     this.trans = { kind: 'out', t: 0, what: this.watch, work: null, fading: false };
     this.after = to ?? null;
     this.controls?.dispose(); this.controls = null;
@@ -385,12 +386,13 @@ export class App {
     f.x = o.x + (this.mx - s.x) * U; f.z = o.z + (this.mz - s.z) * U;
     this.pace = 1; f.pitch = PITCH;
     f.yaw = this.yaw; f.dist = mapDist(this.zoom) * U; f.goal = v && !b.town ? 190 : v ? 290 : 345; this.settle = 2.8;
+    if (s.eye) { this.aim = { x: s.eye.x, z: s.eye.z }; f.goal = s.eye.dist; } // back to where we were looking
     this.march = null;
     s.hold = Math.min(s.hold, 1);
     if (my === 0) {
       b.captains[0].enabled = false;
       this.controls = battleControls({
-        world: b.sim, view: this.scene, cam: f as unknown as RTSCamera, bottom: this.ui.bottom, econ: false,
+        world: b.sim, view: this.scene, cam: f as unknown as RTSCamera, bottom: this.ui.bottom, econ: false, memory: s.visit ? undefined : s.memory,
         active: () => this.mode === 'battle' && !this.trans && !this.ui.modal,
       });
     }
@@ -424,7 +426,7 @@ export class App {
   private close() {
     this.controls?.dispose(); this.controls = null;
     const w = this.watch;
-    if (w) { const v = w.battle.view; if (v) w.battle.grave = { piles: v.piles, time: v.time }; w.battle.view = null; const my = w.sideOf(BLUE); if (my >= 0) w.battle.captains[my].enabled = true; }
+    if (w) { const v = w.battle.view; if (v) w.battle.grave = { piles: v.piles, time: v.time }; w.battle.view = null; const my = w.sideOf(BLUE); if (my >= 0) w.battle.captains[my].keep = w.battle.captains[my].enabled ? -1 : w.battle.sim.time; w.battle.captains[my].enabled = true; }
     this.watch = null;
   }
 
@@ -433,7 +435,7 @@ export class App {
     const w = this.watch, my = w?.sideOf(BLUE) ?? -1;
     if (!w || my < 0) return false;
     const c = w.battle.captains[my];
-    if (on !== undefined) c.enabled = on;
+    if (on !== undefined) { c.enabled = on; c.keep = -1; }
     return c.enabled;
   }
   /** Over to the practice yard of the town being visited. */
@@ -504,11 +506,12 @@ export class App {
       drag = null;
       if (!d || d.moved || this.mode !== 'map' || this.trans || this.ui.modal) return;
       // what was under the mouse when the button went down: armies move on
+      if (this.rallying) { const t = this.rallying; this.rallying = null; if (e.button === 0 || e.button === 2) this.rallyTo(t, e.clientX, e.clientY, d.under); return; }
       if (e.button === 0) this.click(d.under); else if (e.button === 2) this.orderTo(e.clientX, e.clientY, d.under);
     });
     box.addEventListener('dblclick', (e) => {
       const h = this.map.under(e.clientX, e.clientY), o = h.find((q) => (q.army ?? q.town) === (this.selArmy ?? this.selTown)) ?? h[0];
-      if (o && !this.trans && this.mode === 'map') this.enter((o.army ?? o.town)!);
+      if (o && !this.rallying && !this.trans && this.mode === 'map') this.enter((o.army ?? o.town)!);
     });
     window.addEventListener('keydown', (e) => {
       if (/^(INPUT|SELECT|TEXTAREA)$/.test((e.target as HTMLElement).tagName)) return;
@@ -521,6 +524,7 @@ export class App {
       if (k === '-' || k === '_') this.changeSpeed(-1);
       if (this.mode !== 'map') return;
       if (k === ' ') { e.preventDefault(); if (!e.repeat && !this.trans) this.paused = !this.paused; } // in battle it shows the placements
+      if (k === 'escape' && this.rallying) { this.rallying = null; return; }
       if (k === 'escape') { this.selArmy = null; this.selTown = null; this.ui.selection(); }
       if (k === 'h' && this.selArmy?.faction === BLUE) this.campaign.halt(this.selArmy);
       if (k === 'tab') { e.preventDefault(); this.cycle(); }
@@ -558,13 +562,31 @@ export class App {
     const u = this.onMap && this.mode === 'map' && !this.trans && !this.ui.modal ? this.map.under(this.cursor.x, this.cursor.y)[0] : undefined;
     this.over = u?.army ?? u?.town ?? null;
     const a = this.selArmy, e = this.over, foe = a?.faction === BLUE && e && (e instanceof Army ? e.faction : e.owner) !== BLUE;
-    const c = foe ? 'crosshair' : e ? 'pointer' : 'default';
+    const c = foe || this.rallying ? 'crosshair' : e ? 'pointer' : 'default';
     if (this.mapBox.style.cursor !== c) this.mapBox.style.cursor = c;
+  }
+
+  /** The town whose rally point the next click sets. */
+  rallying: Town | null = null;
+  pickRally(t: Town) {
+    if (this.mode === 'battle') this.leave();
+    this.selTown = t; this.selArmy = null; this.rallying = t;
+    this.ui.selection();
+    this.ui.hint(`Click where new troops from ${t.name} should gather: any ground, or one of our towns.`);
+  }
+  private rallyTo(t: Town, cx: number, cy: number, u: ReturnType<MapView['under']>) {
+    const p = this.map.pick(cx, cy), town = u.find((q) => q.town)?.town ?? null;
+    if (!p && !town) return;
+    const why = this.campaign.setRally(t, town ?? p), r = t.rally;
+    if (!why && r) this.map.pingAt = { x: r.x, z: r.z, t: 1.1, good: true };
+    this.ui.hint(why ?? (r ? `New troops from ${t.name} will gather ${r.town >= 0 ? `at ${this.campaign.towns[r.town].name}` : 'there'}.` : `New troops from ${t.name} stay at home.`));
+    this.ui.selection();
   }
 
   private orderTo(cx: number, cy: number, u: ReturnType<MapView['under']>) {
     const foe = u.find((q) => q.army && q.army.faction !== BLUE), h = { army: foe?.army ?? null, town: u.find((q) => q.town)?.town ?? null };
     const a = this.selArmy, c = this.campaign;
+    if (!a && this.selTown?.owner === BLUE) { this.rallyTo(this.selTown, cx, cy, u); return; }
     if (!a || a.faction !== BLUE) { this.ui.hint('Select one of your armies (blue) first, then right-click where it should go.'); return; }
     const why = c.blocker(a);
     if (why && a.state !== 'flee' && !c.beaten(a)) { this.ui.hint(`${a.name} is ${why}.`); return; }

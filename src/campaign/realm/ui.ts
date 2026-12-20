@@ -81,7 +81,7 @@ export class RealmUI {
       <p>You are <b class="blue">House Merrow</b>. Take <b class="redf">Korvath</b>, the seat of House Tarrock in the north-east, before they take Merrowgate. Towns pay gold, grow, and build by themselves: houses, workshops, a church, towers and at last walls. The more people, the more there is.</p>
       <p><b>Armies raise themselves.</b> Towns train battalions as long as there is gold. Click a town of yours to choose its priority (development or troops) and which kinds it trains. Bigger towns support more battalions. They join an army resting in town, form a new one, or march out to one in the field.</p>
       <p>Two armies are ready. <b>Send one to Fernby or Oxenholt</b> and your first battle is half a minute away.</p>${P.tips.map((t) => `<p>${t}</p>`).join('')}</div>
-      <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it</li><li><b>Scroll in</b> on a battle, a town or an army (or <b>double-click</b> it) to go down to it; scroll out to come back (<kbd>M</kbd>)</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>Space</kbd> pause</li></ul>
+      <div><h2>On the map</h2><ul><li><b>Click</b> an army, <b>right-click</b> a town, an enemy or any ground to send it</li><li>With one of your towns selected, <b>right-click</b> to set where its new troops gather</li><li><b>Scroll in</b> on a battle, a town or an army (or <b>double-click</b> it) to go down to it; scroll out to come back (<kbd>M</kbd>)</li><li><b>Drag</b> or <kbd>WASD</kbd> to pan, <kbd>Q</kbd><kbd>E</kbd> turn, <kbd>Tab</kbd> next army, <kbd>Space</kbd> pause</li></ul>
       <h2>In battle (<kbd>P</kbd> pauses)</h2><ul><li><b>Right-click</b> to march, <b>right-click an enemy</b> to attack, twice to <b>run</b>; <b>right-drag</b> to draw the line</li><li><b>Click</b> or <b>drag a box</b> to select, <kbd>Ctrl</kbd> adds, double-click = all of a kind, <kbd>Ctrl+A</kbd> = all, <kbd>Ctrl+1</kbd>…<kbd>9</kbd> groups</li><li><kbd>Alt</kbd>+right-drag moves a formation as it stands; hold <kbd>Space</kbd> to see all placements</li><li><kbd>⌫</kbd> halt, <kbd>R</kbd> run, <kbd>G</kbd> guard, <kbd>F</kbd> fire at will, <kbd>L</kbd> loose, <kbd>K</kbd> skirmish; <b>middle-drag</b> turns and tilts the view</li><li><b>Morale</b> is the thin bar on each card. Losses, enemies in the flank or back, cavalry charges and friends running wear it down; at nothing a battalion breaks and runs (⚑). Left alone it rallies and is yours again. A beaten army does the same on the map</li><li>Orders can be given while paused. Gates fall to any foot, walls only to catapults</li></ul></div></div>`;
     this.startBtn = el('button', 'go', box, 'Mustering the armies…') as HTMLButtonElement;
     this.startBtn.disabled = true;
@@ -96,6 +96,7 @@ export class RealmUI {
 
   event(e: CampaignEvent) {
     const a = this.app, s = a.campaign.site(e.battle);
+    if (e.kind === 'battle' && a.watch?.id === e.battle && a.mode === 'battle') { this.mode(); this.hint(e.text); } // the next enemy, on the field we are looking at
     if (e.kind === 'victory') { this.end(e.good, e.text); return; }
     if (e.battle >= 0 && a.watch?.id === e.battle && (e.kind === 'info' || e.small)) this.hint(e.text);
     if (e.small) return;
@@ -227,6 +228,11 @@ export class RealmUI {
       };
     });
     el('div', 'muted cwhy', box);
+    const g = el('div', 'crally', box, '<span></span>');
+    const set = el('button', '', g, '⚑ Rally point'); set.title = 'Choose where new troops gather. On the map: select the town, then right-click the place';
+    set.onclick = () => { set.blur(); this.app.pickRally(t); };
+    const off = el('button', 'croff', g, 'Clear'); off.title = 'New troops stay in the town';
+    off.onclick = () => { off.blur(); c.setRally(t, null); again(); };
     this.town2.set(box, t);
     this.showChoices(box, t);
   }
@@ -234,6 +240,9 @@ export class RealmUI {
     const Q = (s: string) => box.querySelector<HTMLElement>(s);
     box.querySelectorAll('.cfocus button').forEach((b) => b.classList.toggle('active', b.classList.contains(t.focus)));
     setText(Q('.ctrain')!, `Training · supports ${t.support} battalions, has ${t.raised}`);
+    const r = t.rally, road = this.app.campaign.armies.filter((a) => a.recruits === t.id).reduce((n, a) => n + a.units.length, 0);
+    setText(Q('.crally span')!, !r ? 'New troops wait here for an army' : t.noRoad > this.app.campaign.day ? 'The road to the rally point is barred' : `New troops gather ${r.town >= 0 ? `at ${this.app.campaign.towns[r.town].name}` : 'at the flag'}${road ? `, ${road} on the way` : ''}`);
+    Q('.croff')!.classList.toggle('hidden', !r);
     Q('.auto')!.classList.toggle('active', !t.picks.length);
     box.querySelectorAll('.ckinds button:not(.auto)').forEach((b, ty) => {
       b.classList.toggle('active', t.picks.includes(ty)); b.classList.toggle('locked', !t.can(ty)); b.classList.toggle('now', t.drilling === ty);
@@ -273,7 +282,7 @@ export class RealmUI {
         }
       }
       const to2 = o.joins >= 0 ? c.army(o.joins) : null;
-      if (Q('.hwhy')) setText(Q('.hwhy')!, o.state === 'flee' || c.beaten(o) ? (o.next ? 'Your orders will be carried out as soon as the men have rallied.' : 'Right-click to give orders now: they will be carried out once the men have rallied.') : to2 ? `Reinforcements for ${to2.name}. Give them an order and they become an army of their own.` : o.units.length < MAX_BATS ? 'New battalions join by themselves, quickest while the army rests in a town.' : 'At full strength.');
+      if (Q('.hwhy')) setText(Q('.hwhy')!, o.recruits >= 0 ? 'On their way to the rally point. Give them an order and they become an army of their own.' : o.state === 'flee' || c.beaten(o) ? (o.next ? 'Your orders will be carried out as soon as the men have rallied.' : 'Right-click to give orders now: they will be carried out once the men have rallied.') : to2 ? `Reinforcements for ${to2.name}. Give them an order and they become an army of their own.` : o.units.length < MAX_BATS ? 'New battalions join by themselves, quickest while the army rests in a town.' : 'At full strength.');
       Q('.merge')?.classList.toggle('hidden', !this.partner(o));
     } else {
       setText(Q('.pline')!, `${o.stageName}. ${o.def.about}. ${o.owner === NEUTRAL ? 'Answers to nobody' : FACTION_NAMES[o.owner]}. ${num(o.pop)} people, ${o.growth * 7 >= 1 ? `${num(o.growth * 7)} more a week` : 'no longer growing'}. ${o.income.toFixed(0)} gold a day, ${o.towers} towers${o.walls ? ' and walls' : ''}. ${num(o.men)} men${o.muster.length ? `, ${o.muster.length} battalions ready to march` : ''}.`);

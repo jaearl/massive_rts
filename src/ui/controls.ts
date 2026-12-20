@@ -25,6 +25,8 @@ export interface ControlOptions {
   cardFilter?: (b: Battalion) => boolean;
   /** Whose orders are drawn on the ground (default: all). The others just get an outline where they stand. */
   orderFilter?: (b: Battalion) => boolean;
+  /** Where groups are kept, for somebody who comes back to the same battle. */
+  memory?: { groups: number[][]; locks: Set<number>[] };
 }
 
 export interface Controls {
@@ -56,9 +58,9 @@ export function battleControls(o: ControlOptions): Controls {
 
   // ---------------------------------------------------------------- selection
   const selected = () => world.batList.filter((b) => b.selected && b.team === 0 && b.count);
-  const groups: number[][] = Array.from({ length: 10 }, () => []);
+  const groups: number[][] = o.memory?.groups ?? Array.from({ length: 10 }, () => []);
   /** Locked groups: clicking one member selects them all. */
-  let locks: Set<number>[] = [];
+  let locks: Set<number>[] = o.memory?.locks ?? [];
   const mates = (b: Battalion) => { const g = locks.find((l) => l.has(b.id)); return g ? world.batList.filter((q) => g.has(q.id) && q.count) : [b]; };
   function select(bs: Battalion[], add = false) {
     if (!add) for (const b of world.batList) b.selected = false;
@@ -521,6 +523,7 @@ export function battleControls(o: ControlOptions): Controls {
     update() { updateLabels(); refreshCards(); if (econ) refreshFoundBtn(); },
     dispose() {
       abort.abort();
+      if (o.memory) o.memory.locks = locks;
       for (const d of dom) d.remove();
       view.overlay.remove(lines.mesh);
       lines.mesh.geometry.dispose();

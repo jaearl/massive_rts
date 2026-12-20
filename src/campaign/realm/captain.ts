@@ -16,6 +16,8 @@ const TASTE = [
 
 export class Captain {
   enabled = true;
+  /** The player stepped out: their battle line and their orders stand (since this time; -1: the captain decides everything). */
+  keep = -1;
   private timer = 0;
   private lastForm = -99;
   private formed = false;
@@ -56,7 +58,10 @@ export class Captain {
       gap = Math.min(gap, d0);
     }
     const width = Math.min(300, 90 + Math.sqrt(mine.length) * 34);
+    const keep = this.keep >= 0;
     if (gap > 70) {
+      // the line stands as it was left; an attack that nobody presses goes on after a while
+      if (keep && (defend || t - this.keep < 90)) return;
       if (!defend) {
         // march on them as one line
         if (t - this.lastForm > 11) { this.lastForm = t; formArmy(w, w.ring ? mine.filter((m) => m.engageBld < 0) : mine, fc.x, fc.z, fc.x - mc.x, fc.z - mc.z, width, true); }
@@ -73,6 +78,7 @@ export class Captain {
     // the lines have met (or are about to): send whoever has nothing to do at a suitable enemy
     for (const m of mine) {
       if (m.melee >= 0 || m.engageBat >= 0 || m.engageBld >= 0) continue;
+      if (keep && (m.stance === 'hold' || (near.get(m.id)! > 40 && m.mode !== 'idle') || (defend && near.get(m.id)! > 75))) continue;
       if (t - (this.ordered.get(m.id) ?? -99) < (m.type === UT.Cav ? 6 : 4)) continue;
       if (defend && town && near.get(m.id)! > 75 && m.type !== UT.Cav) continue;
       let best: Battalion | null = null, bs = Infinity;
