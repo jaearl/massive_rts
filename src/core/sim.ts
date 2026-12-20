@@ -42,7 +42,8 @@ export function defaultMods(): Mods {
 export type SimEvent =
   | { k: 'spawn'; bat: number; n: number; x: number; z: number }
   | { k: 'death'; bat: number; n: number; melee: boolean }
-  | { k: 'volley'; from: number; to: number; n: number; stone: boolean; t: number }
+  /** `at`: practice shots at a mark, at nobody (`to` is then -1). */
+  | { k: 'volley'; from: number; to: number; n: number; stone: boolean; t: number; at?: { x: number; z: number } }
   | { k: 'gone'; bat: number }
   | { k: 'arms'; team: number; level: number }
   /** n soldiers of battalion 'from' joined battalion 'to' (they walk over, nobody dies). */
@@ -143,6 +144,8 @@ export class Battalion {
   count = 0;
   /** Damage taken by the current front soldier (carries over between ticks). */
   wounds = 0;
+  /** Going through the motions on a practice yard (cosmetic). */
+  drill = false;
   num = 0;
   ax: number; az: number; // anchor = front-centre of the formation
   tx: number; tz: number; // where the anchor is heading this tick
@@ -294,6 +297,8 @@ export class Sim {
   ring: WallRing | null = null;
   /** Houses and the like: soldiers step around them, nothing else. */
   obstacles: Obstacle[] = [];
+  /** Worn-down battalions may join up. */
+  merging = true;
   builders: Builder[] = [];
   private nextBuilderId = 0;
   /** Buildings waiting for a builder to start them. */
@@ -862,6 +867,7 @@ export class Sim {
    * into it, so a long war doesn't leave hundreds of tiny battalions behind.
    */
   private mergeRemnants() {
+    if (!this.merging) return;
     const idle = this.batList.filter((b) => b.count > 0 && !b.forming && !b.moving && b.melee < 0
       && b.engageBat < 0 && b.engageBld < 0 && !b.selected && b.count < this.batSize(b.type) * 0.5);
     for (let i = 0; i < idle.length; i++) {

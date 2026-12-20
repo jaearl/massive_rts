@@ -13,7 +13,11 @@ import type { P2, Place } from './map';
 import { AT_ONCE, Built, CHURCH, MARKET, WORKS } from './town';
 
 /** A battalion as the campaign knows it. */
-export interface Unit { type: number; count: number; kills: number; rank: number; }
+export interface Unit {
+  type: number; count: number; kills: number; rank: number;
+  /** The town that raised it and keeps it supplied (none: undefined). */
+  home?: number;
+}
 
 export interface Force {
   /** Army id, or GARRISON for a town's own men. */
@@ -26,10 +30,12 @@ export interface Force {
 export const GARRISON = -1;
 /** Battalions trained in a town and waiting there for an army. */
 export const MUSTER = -100;
+/** The battalion in training, on the practice yard. */
+export const DRILL = -200;
 /** A group of battalions at rest by a visited town: an army, or the MUSTER. */
 export interface Camp { id: number; units: Unit[]; }
 /** What an obstacle is. */
-export const COTTAGE = 0, TOWNHOUSE = 1, MARKETPLACE = 2, CHAPEL = 3;
+export const COTTAGE = 0, TOWNHOUSE = 1, MARKETPLACE = 2, CHAPEL = 3, YARD = 4;
 interface Shown { b: Battalion; u: Unit; camp: number; x: number; z: number; leaving: '' | 'home' | 'off'; }
 
 export interface BattleSpec {
@@ -92,6 +98,7 @@ export class Battle {
   ms = 0;
   private acc = 0;
   private owner = new Map<number, number>();
+  private homes = new Map<number, number | undefined>();
   private slots = new Map<string, number>();
   private check = 0;
   /** Townspeople about their business (visits only): they walk the streets between the house plots. */
@@ -117,6 +124,7 @@ export class Battle {
     const terrain = spec.terrain ?? fieldTerrain({ seed: spec.seed, place: spec.place, axis, town: this.town });
     const w = this.sim = new Sim({ popCap: POP, seed: spec.seed, terrain, bases });
     w.econ = false;
+    w.merging = !spec.visit;
     w.builders.length = 0;
     if (this.town) {
       this.planTown(spec.plan ?? 99);
@@ -308,7 +316,7 @@ export class Battle {
       const b = w.createBattalion(side, u.type, 0, 0, 0, 1);
       b.count = u.count; b.kills = u.kills; b.rank = u.rank; b.forming = false; b.tag = f.id;
       team.typeCount[u.type] += u.count;
-      this.owner.set(b.id, f.id);
+      this.owner.set(b.id, f.id); this.homes.set(b.id, u.home);
       S.brought += weight(u.type, u.count); S.men += u.count;
       bats.push(b);
     }
@@ -354,6 +362,8 @@ export class Battle {
   /** Battalions resting by a visited town, and the recruits still gathering. */
   private shown: Shown[] = [];
   private camps: number[] = [];
+  /** The practice yard outside the gate of a visited town (an obstacle nobody bumps into). */
+  yard: Obstacle | null = null;
   private door = 0;
   /**
    * Bring the battalions by a visited town in line with who is really there. `ready`: they have been here a while.
@@ -361,6 +371,10 @@ export class Battle {
    */
   encamp(camps: Camp[], ready = false) {
     const w = this.sim, t = this.town!, d = this.spec.visit!, team = w.teams[this.defender], far = { x: d.x * (HALF - 42), z: d.z * (HALF - 42) };
+    if (!this.yard && camps.some((c) => c.id === DRILL)) {
+      this.yard = { x: t.x + d.x * 92 + d.z * 88, z: t.z + d.z * 92 - d.x * 88, radius: 0, yaw: Math.atan2(d.x, d.z), kind: YARD, built: 1 };
+      w.obstacles.push(this.yard);
+    }
     const known = new Set(this.camps), moved = new Set<number>(), gone = this.camps.filter((id) => !camps.some((c) => c.id === id));
     this.camps = this.camps.filter((id) => !gone.includes(id));
     for (const c of camps) if (!known.has(c.id)) this.camps.push(c.id);
@@ -368,21 +382,30 @@ export class Battle {
       if (l.leaving) continue;
       const c = camps.find((q) => q.units.includes(l.u));
       if (c) {
-        if (c.id !== l.camp) { l.camp = c.id; l.b.tag = c.id; moved.add(c.id); }
+        if (c.id !== l.camp) { 
+          if (c.id === MUSTER) { const p = this.slotAt(this.slot()); l.x = p.x; l.z = p.z; w.orderMove(l.b, p.x, p.z, d.x, d.z); }
+          l.camp = c.id; l.b.tag = c.id; l.b.drill = false; moved.add(c.id);
+        }
         const n = Math.round(l.u.count) - l.b.count;
         if (!l.b.forming && n > 0) { l.b.count += n; team.typeCount[l.b.type] += n; }
       } else {
         l.leaving = gone.includes(l.camp) && l.camp !== MUSTER ? 'off' : 'home';
-        l.b.forming = false;
+        l.b.forming = l.b.drill = false;
         if (l.leaving === 'off') w.orderMove(l.b, far.x + (l.b.ax - far.x) * 0.1, far.z + (l.b.az - far.z) * 0.1, d.x, d.z);
         else w.orderMove(l.b, t.x + d.x * 40, t.z + d.z * 40, -d.x, -d.z);
       }
     }
     for (const c of camps) {
       // a whole army that nobody here has seen before comes up the road
-      const march = !ready && c.id !== MUSTER && !known.has(c.id) && !c.units.some((u) => this.shown.some((l) => l.u === u));
+      const march = !ready && c.id >= 0 && !known.has(c.id) && !c.units.some((u) => this.shown.some((l) => l.u === u));
       const fresh: Battalion[] = [];
       for (const u of c.units) {
+        if (c.id === DRILL && u.count >= 1 && !this.shown.some((l) => l.u === u)) {
+          const y = this.yard!, b = w.createBattalion(this.defender, u.type, y.x, y.z, d.x, d.z);
+          b.tag = DRILL; b.forming = false; b.count = Math.round(u.count); b.width = Math.min(b.width, u.type === UT.Cav ? 10 : 24); b.ax = b.tx = b.ox = b.cx; b.az = b.tz = b.oz = b.cz;
+          this.owner.set(b.id, DRILL); team.typeCount[u.type] += b.count;
+          this.shown.push({ b, u, camp: DRILL, x: y.x, z: y.z, leaving: '' });
+        }
         if (u.count < 1 || this.shown.some((l) => l.u === u && !l.leaving)) continue;
         const k = this.slot(), drill = !ready && !march, from = 44 - (k % 3) * 9, side = ((k % 3) - 1) * 16, p = this.slotAt(k);
         const b = drill ? w.createBattalion(this.defender, u.type, t.x + d.x * from - d.z * side, t.z + d.z * from + d.x * side, d.x, d.z) : w.createBattalion(this.defender, u.type, march ? far.x : p.x, march ? far.z : p.z, d.x, d.z);
@@ -394,7 +417,7 @@ export class Battle {
         this.shown.push({ b, u, camp: c.id, x: p.x, z: p.z, leaving: '' });
         fresh.push(b);
       }
-      if (c.id === MUSTER) continue;
+      if (c.id < 0) continue;
       if (march && fresh.length) formArmy(w, fresh, far.x, far.z, -d.x, -d.z, 120, false, this.stand);
       if (ready || march || moved.has(c.id)) this.arrange(c.id, ready);
     }
@@ -405,23 +428,42 @@ export class Battle {
     for (; ; k++) { const p = this.slotAt(k); if (!this.shown.some((l) => !l.leaving && l.camp === MUSTER && l.x === p.x && l.z === p.z)) return k; }
   }
   private slotAt(k: number): P2 {
-    const t = this.town!, d = this.spec.visit!, lat = [-30, 30, -82, 82][k % 4], r = 122 + Math.floor(k / 4) * 17;
+    const t = this.town!, d = this.spec.visit!, lat = [-30, 30, 82][k % 3], r = 122 + Math.floor(k / 3) * 17;
     return { x: t.x + d.x * r - d.z * lat, z: t.z + d.z * r + d.x * lat };
   }
   /** Draw an army up where it camps: beyond the muster, armies side by side. */
   private arrange(id: number, ready: boolean) {
     const bats = this.shown.filter((l) => l.camp === id && !l.leaving && !l.b.forming).map((l) => l.b);
     if (!bats.length) return;
-    const t = this.town!, d = this.spec.visit!, k = this.camps.filter((q) => q !== MUSTER).indexOf(id), lat = [0, -165, 165][k % 3], r = 188 + Math.floor(k / 3) * 60;
+    const t = this.town!, d = this.spec.visit!, k = this.camps.filter((q) => q >= 0).indexOf(id), lat = [0, -165, 165][k % 3], r = 188 + Math.floor(k / 3) * 60;
     formArmy(this.sim, bats, t.x + d.x * r - d.z * lat, t.z + d.z * r + d.x * lat, d.x, d.z, Math.min(150, 80 + bats.length * 8), false, ready ? this.stand : undefined);
   }
   /** A recruit steps out of one of the houses nearby. */
   private doorFor(b: Battalion): P2 | null {
+    if (b.tag === DRILL && this.seen) {
+      // recruits for the yard walk out by the gate
+      const t = this.town!, d = this.spec.visit!, r = (this.sim.ring ? WALL_R + 4 : Math.min(WALL_R, this.reach * 12 + 6)) + Math.random() * 5, l = (Math.random() - 0.5) * 6;
+      return { x: t.x + d.x * r - d.z * l, z: t.z + d.z * r + d.x * l };
+    }
     const H = this.plots, n = Math.min(this.begun, H.length);
     if (!b.forming || !n) return null;
     let best = H[0], bd = Infinity;
     for (let k = 0; k < 6; k++) { const h = H[Math.floor(Math.random() * n)], q = Math.hypot(h.x - b.ax, h.z - b.az); if (q < bd) { bd = q; best = h; } }
     return { x: best.x + Math.sin(best.yaw) * 2.6, z: best.z + Math.cos(best.yaw) * 2.6 };
+  }
+  private seen = false;
+  /** Practice on the yard: pikes down and up again, sword strokes, volleys at the butts, horse back and forth. */
+  private practise() {
+    const w = this.sim, y = this.yard!, d = this.spec.visit!, T = Math.round(w.time / TICK);
+    for (const l of this.shown) {
+      const b = l.b;
+      if (l.camp !== DRILL || l.leaving || !b.count) continue;
+      const turn = Math.floor(T / 180) % 2 ? 1 : -1;
+      b.drill = b.type === UT.Archer || b.type === UT.Siege ? true : b.type === UT.Cav ? T % 180 > 60 : T % 100 < 62;
+      if (b.type === UT.Cav && T % 180 === 0) w.orderMove(b, y.x - d.z * 15 * turn, y.z + d.x * 15 * turn, -d.z * turn, d.x * turn);
+      const stone = b.type === UT.Siege;
+      if ((stone ? T % 140 : b.type === UT.Archer ? T % 70 : 1) === 0) w.events.push({ k: 'volley', from: b.id, to: -1, n: stone ? Math.min(3, b.count) : b.count, stone, t: stone ? 2 : 1, at: { x: y.x + d.x * (stone ? 62 : 34), z: y.z + d.z * (stone ? 62 : 34) } });
+    }
   }
   /** Recruits gather man by man, then march out to the others; whoever has left goes out of sight. */
   private gather() {
@@ -478,11 +520,12 @@ export class Battle {
     if (this.folk.length) w.builders = [];
     w.step();
     if (this.folk.length) this.stroll(TICK);
-    if (this.shown.length) this.gather();
+    if (this.shown.length) { this.gather(); this.practise(); }
     if (v) {
       v.applyEvents(w.events);
       if (this.spec.visit) v.doors ??= (b) => this.doorFor(b);
       v.update(TICK);
+      this.seen = true; // whoever joins from now on is seen to arrive
       if (this.spec.visit) v.deaths.length = 0; // nobody dies here: men only go home
       // men who walked off the field did not die there
       if (v.deaths.length) v.deaths = v.deaths.filter((d) => Math.max(Math.abs(d.x), Math.abs(d.z)) < HALF - 22);
@@ -564,7 +607,7 @@ export class Battle {
       }
       const id = this.owner.get(b.id) ?? GARRISON;
       if (!S.escaped.has(id)) S.escaped.set(id, []);
-      if (b.count > 0) S.escaped.get(id)!.push({ type: b.type, count: b.count, kills: b.kills, rank: b.rank });
+      if (b.count > 0) S.escaped.get(id)!.push({ type: b.type, count: b.count, kills: b.kills, rank: b.rank, home: this.homes.get(b.id) });
       w.teams[side].typeCount[b.type] -= b.count;
       b.alive = false; b.selected = false;
       w.bats[b.id] = undefined;
@@ -575,7 +618,7 @@ export class Battle {
   /** The survivors of one force, wherever they are. */
   survivors(side: number, id: number): Unit[] {
     const out = (this.sides[side].escaped.get(id) ?? []).map((u) => ({ ...u }));
-    for (const b of this.sim.batList) if (b.team === side && b.count > 0 && this.owner.get(b.id) === id) out.push({ type: b.type, count: b.count, kills: b.kills, rank: b.rank });
+    for (const b of this.sim.batList) if (b.team === side && b.count > 0 && this.owner.get(b.id) === id) out.push({ type: b.type, count: b.count, kills: b.kills, rank: b.rank, home: this.homes.get(b.id) });
     return out;
   }
 

@@ -13,6 +13,9 @@ export class Strategist {
     this.t -= d;
     if (this.t > 0) return;
     this.t = 0.8 + this.c.random() * 0.4;
+    // short of men: raise troops; at full strength: let the towns grow
+    const { n, most } = this.c.strength(this.f), focus = n < most * 0.55 && this.c.gold[this.f] > 250 ? 'troops' : n > most * 0.9 ? 'growth' : 'even';
+    for (const t of this.c.townsOf(this.f)) t.focus = focus;
     this.command();
   }
 

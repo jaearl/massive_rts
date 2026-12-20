@@ -42,6 +42,9 @@
 .pname { font: 600 18px Georgia, serif; } .pline { margin: 2px 0 6px; }
 .comp { display: flex; gap: 5px; flex-wrap: wrap; } .comp div { position: relative; flex: 1 0 54px; max-width: 64px; background: rgba(0, 0, 0, 0.3); border-radius: 4px; padding: 3px 5px 5px; text-align: center; overflow: hidden; }
 .comp i { font-style: normal; color: var(--gold); font-size: 15px; display: block; line-height: 1.1; } .comp b { display: block; font-size: 12px; } .comp span { font-size: 10px; color: var(--muted); } .comp u { position: absolute; left: 0; bottom: 0; height: 3px; background: #6aa0ff; }
+.choices { text-align: left; } .chead { color: var(--muted); font-size: 11px; margin: 6px 0 3px; } .cwhy { font-size: 11px; min-height: 15px; margin-top: 3px; }
+.cfocus { display: flex; gap: 4px; } .cfocus button { flex: 1; padding: 3px 0; }
+.ckinds { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; } .ckinds button { position: relative; padding: 3px 0; font-size: 10px; } .ckinds i { font-style: normal; display: block; font-size: 15px; color: var(--gold); line-height: 1.1; } .ckinds em { display: block; font-style: normal; color: var(--muted); font-size: 9px; } .ckinds .now::after { content: ''; position: absolute; left: 15%; right: 15%; bottom: 0; height: 2px; background: var(--gold); }
 .works { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 6px; } .works div { position: relative; background: rgba(0, 0, 0, 0.3); border-radius: 4px; padding: 3px 7px 6px; font-size: 11px; overflow: hidden; }
 .works span { display: block; } .works em { font-style: normal; color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; } .works u { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--gold); }
 .prow { display: flex; gap: 5px; margin-top: 7px; flex-wrap: wrap; } .locked { opacity: 0.45; } .hwhy { margin-top: 4px; min-height: 15px; }

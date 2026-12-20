@@ -582,9 +582,9 @@ export class RealisticScene extends Scene3D {
       const b = w.bats[id];
       if (!b) continue;
       const charge = b.type === UT.Cav && b.moving && b.engageBat >= 0;
-      this.batFt[id] = b.melee >= 0 || charge ? 1 : 0;
+      this.batFt[id] = b.melee >= 0 || charge || (b.drill && b.type !== UT.Archer) ? 1 : 0;
       this.batW[id] = Math.max(1, Math.min(b.width, b.count));
-      this.batSh[id] = b.type === UT.Archer && b.melee < 0 && !b.moving && (b.engageBat >= 0 || b.engageBld >= 0) ? 1 : 0;
+      this.batSh[id] = b.type === UT.Archer && b.melee < 0 && !b.moving && (b.drill || b.engageBat >= 0 || b.engageBld >= 0) ? 1 : 0;
     }
 
     this.takeDeaths();
@@ -642,7 +642,7 @@ export class RealisticScene extends Scene3D {
         mvB[i] += ((s.moving[i] ? 1 : 0) - mvB[i]) * ease;
         // in melee only the front ranks level their pikes / swing; those behind hold pikes slanted over them
         let ft = batFt[bi];
-        if (ft > 0 && ty <= UT.Sword) {
+        if (ft > 0 && ty <= UT.Sword && !b?.drill) {
           const rank = (s.slot[i] / batW[bi]) | 0;
           ft *= ty === UT.Pike ? (rank < 4 ? 1 : rank < 6 ? 0.45 : 0.2) : (rank < 3 ? 1 : 0.3);
         }

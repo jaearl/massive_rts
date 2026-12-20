@@ -23,7 +23,7 @@ for (let seed = from; seed <= to; seed++) {
     c.events.length = 0;
     if (c.day > next) {
       next += 60;
-      const f = (q: number) => `${c.townsOf(q).length}t ${c.armiesOf(q).length}a ${c.armiesOf(q).reduce((s, x) => s + x.men, 0)}m ${Math.round(c.gold[q])}g (${c.income(q).toFixed(0)}/day) ${Math.round(c.townsOf(q).reduce((s, t) => s + t.pop, 0))}p, muster ${c.townsOf(q).reduce((s, t) => s + t.muster.length, 0)}`;
+      const f = (q: number) => `${c.townsOf(q).length}t ${c.armiesOf(q).length}a ${c.armiesOf(q).reduce((s, x) => s + x.men, 0)}m ${Math.round(c.gold[q])}g (${c.income(q).toFixed(0)}/day) ${Math.round(c.townsOf(q).reduce((s, t) => s + t.pop, 0))}p, battalions ${c.strength(q).n} of ${c.strength(q).most}, muster ${c.townsOf(q).reduce((s, t) => s + t.muster.length, 0)}`;
       log.push(`   day ${Math.round(c.day)}: blue ${f(0)} | red ${f(1)} | fought ${c.fought}`);
     }
     if (c.fought !== fought) { fought = c.fought; last = c.day; }

@@ -434,6 +434,8 @@ export class App {
     if (on !== undefined) c.enabled = on;
     return c.enabled;
   }
+  /** Over to the practice yard of the town being visited. */
+  lookAtYard() { const y = this.watch?.battle.yard; if (y) { const f = this.cam, up = 14; this.aim = { x: y.x + Math.sin(y.yaw) * 9 - Math.sin(f.yaw) * up, z: y.z + Math.cos(y.yaw) * 9 - Math.cos(f.yaw) * up }; f.goal = 64; this.settle = 2.5; } }
   retreat() {
     const w = this.watch, my = w?.sideOf(BLUE) ?? -1;
     if (w && my >= 0) w.battle.rout(my, 'We are falling back');

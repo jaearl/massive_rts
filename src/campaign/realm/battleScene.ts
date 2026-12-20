@@ -10,8 +10,8 @@ import { RealisticScene } from '../../looks/realistic/scene';
 import { waterMaterial } from '../../looks/realistic/water';
 import { BT } from '../../core/config';
 import { WALL_PARTS } from '../../core/walls';
-import { CHAPEL, COTTAGE, TOWNHOUSE, WALL_R } from './battle';
-import { churchGeo, frameGeo, marketGeo, scaffoldGeo, townhouseGeo } from './townModels';
+import { CHAPEL, COTTAGE, TOWNHOUSE, WALL_R, YARD } from './battle';
+import { churchGeo, frameGeo, marketGeo, scaffoldGeo, townhouseGeo, yardGeo } from './townModels';
 import { PIECE, cottageGeo, doorGeo, gateGeo, rubbleGeo, wallGeo } from './wallModels';
 
 /** Cloth of towns that belong to nobody: undyed wool. */
@@ -58,10 +58,14 @@ export class BattleScene extends RealisticScene {
 
   /** Trodden ground: the town as far as it reaches, and the road. */
   private tread(data: ReturnType<typeof makeLandData>, town: { x: number; z: number } | null) {
-    const t = this.sim.terrain, c = data.ctrl.image.data as unknown as Uint8Array, n = t.n, R = this.road;
+    const t = this.sim.terrain, c = data.ctrl.image.data as unknown as Uint8Array, n = t.n, R = this.road, yard = this.sim.obstacles.find((o) => o.kind === YARD);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const k = (j * n + i) * 4, x = -t.extent + i * t.res, z = -t.extent + j * t.res;
       let dirt = town ? Math.min(1, Math.max(0, (this.reach - Math.hypot(x - town.x, z - town.z)) / Math.min(24, this.reach * 0.5))) : 0;
+      if (yard) {
+        const u = Math.abs((x - yard.x) * Math.cos(yard.yaw) - (z - yard.z) * Math.sin(yard.yaw)), v = (x - yard.x) * Math.sin(yard.yaw) + (z - yard.z) * Math.cos(yard.yaw);
+        dirt = Math.max(dirt, Math.min(1, Math.max(0, Math.min(26 - u, 22 - Math.abs(v - 6)) / 7)));
+      }
       if (R) {
         const a = (x - R.x) * R.dx + (z - R.z) * R.dz, l = -(x - R.x) * R.dz + (z - R.z) * R.dx + Math.sin(a * 0.021) * Math.min(9, Math.abs(a) * 0.05);
         if (!town || a > 0) dirt = Math.max(dirt, Math.min(1, Math.max(0, (6.5 - Math.abs(l)) / 3)));
@@ -73,7 +77,7 @@ export class BattleScene extends RealisticScene {
   }
   private reachOf(sim: Game['sim'], town: { x: number; z: number } | null) {
     let r = 34;
-    if (town) for (const o of sim.obstacles) r = Math.max(r, Math.min(WALL_R + 1, Math.hypot(o.x - town.x, o.z - town.z) + 16));
+    if (town) for (const o of sim.obstacles) if (o.kind !== YARD) r = Math.max(r, Math.min(WALL_R + 1, Math.hypot(o.x - town.x, o.z - town.z) + 16));
     return sim.ring && sim.ring.gaps < WALL_PARTS / 2 ? WALL_R + 1 : r;
   }
 
@@ -183,13 +187,13 @@ export class BattleScene extends RealisticScene {
       (g.getAttribute('iColor') as THREE.InstancedBufferAttribute).setXYZ(k, 1, 1, 1);
       (g.getAttribute('iData') as THREE.InstancedBufferAttribute).setXYZW(k, q, 0, 0, 0);
     };
-    const scaffold = (x: number, z: number, yaw: number, sx: number, sy: number, sz: number) => put(5, x, z, yaw, sx, sy, sz, 0.5);
+    const scaffold = (x: number, z: number, yaw: number, sx: number, sy: number, sz: number) => put(6, x, z, yaw, sx, sy, sz, 0.5);
     w.obstacles.forEach((o, k) => {
       const q = (k * 0.618) % 1, up = 0.05 + 0.95 * o.built, home = o.kind <= TOWNHOUSE, a = home ? 0.92 + q * 0.16 : 1, b = home ? 0.9 + ((k * 0.37) % 1) * 0.25 : 1;
       if (o.built <= 0) return;
       put(o.kind, o.x, o.z, o.yaw, a, b * up, 1, q);
       if (o.built >= 1) return;
-      if (o.kind === COTTAGE) { put(4, o.x, o.z, o.yaw, a, b * Math.min(1, o.built * 4), 1, q); if (o.built > 0.25) scaffold(o.x, o.z, o.yaw, 5, 3.4, 4.1); } else if (o.kind === TOWNHOUSE) scaffold(o.x, o.z, o.yaw, 5.8, 5.6, 5);
+      if (o.kind === COTTAGE) { put(5, o.x, o.z, o.yaw, a, b * Math.min(1, o.built * 4), 1, q); if (o.built > 0.25) scaffold(o.x, o.z, o.yaw, 5, 3.4, 4.1); } else if (o.kind === TOWNHOUSE) scaffold(o.x, o.z, o.yaw, 5.8, 5.6, 5);
       else if (o.kind === CHAPEL) { const c = Math.cos(o.yaw), s = Math.sin(o.yaw); scaffold(o.x + 0.9 * c, o.z - 0.9 * s, o.yaw, 9.6, 5.5, 6.6); scaffold(o.x - 4.2 * c, o.z + 4.2 * s, o.yaw, 4.2, 11, 4.2); }
     });
     for (const b of w.buildings) if (b.alive && b.type < BT.Wall && b.progress < 1) { const r = b.radius * (b.type === BT.Tower ? 2.5 : 2); if (b.type !== BT.Farm) scaffold(b.x, b.z, Math.atan2(b.fx, b.fz), r, b.type === BT.Tower ? 9 : 5.2, r); }
@@ -208,8 +212,8 @@ export class BattleScene extends RealisticScene {
   private placeWalls() {
     if (!this.walls) {
       this.walls = [wallGeo(), gateGeo(), doorGeo(false), doorGeo(true), rubbleGeo()].map((g) => this.mk(g, WALL_PARTS));
-      const most = [340, 200, 4, 2, 12, 60];
-      this.houses = [cottageGeo(), townhouseGeo(), marketGeo(), churchGeo(), frameGeo(), scaffoldGeo()].map((g, i) => this.mk(g, most[i]));
+      const most = [340, 200, 4, 2, 1, 12, 60];
+      this.houses = [cottageGeo(), townhouseGeo(), marketGeo(), churchGeo(), yardGeo(), frameGeo(), scaffoldGeo()].map((g, i) => this.mk(g, most[i]));
       this.dyn.add(...this.walls, ...this.houses);
     }
     this.placeHouses();

@@ -244,8 +244,8 @@ export class Soldiers {
         const list = this.lists.get(e.bat);
         if (list) this.kill(sim.bats[e.bat], list, e.n, e.melee);
       } else if (e.k === 'volley') {
-        this.aim(e.from, e.to, e.stone, e.t);
-        if (!this.shown || this.placed.has(e.from) || this.placed.has(e.to)) this.volley(e.from, e.to, e.n, e.stone, e.t);
+        if (!e.at) this.aim(e.from, e.to, e.stone, e.t);
+        if (!this.shown || this.placed.has(e.from) || this.placed.has(e.to)) this.volley(e.from, e.to, e.n, e.stone, e.t, e.at);
       } else if (e.k === 'merge') {
         // move the soldiers over to the other battalion's list (no corpses)
         const from = this.lists.get(e.from), b = sim.bats[e.to];
@@ -282,10 +282,10 @@ export class Soldiers {
     return b ? { x: b.cx, z: b.cz, y: 1.4 } : null;
   }
 
-  private volley(from: number, to: number, n: number, stone: boolean, t: number) {
+  private volley(from: number, to: number, n: number, stone: boolean, t: number, at?: { x: number; z: number }) {
     const shots = stone ? Math.min(n, 8) : Math.min(n, 28);
     for (let k = 0; k < shots; k++) {
-      const s = this.pointOf(from, true), e = this.pointOf(to, false);
+      const s = this.pointOf(from, true), e = at ? { x: at.x + (this.rnd() - 0.5) * 22, z: at.z + (this.rnd() - 0.5) * 22, y: 0 } : this.pointOf(to, false);
       if (!s || !e) return;
       let p: number;
       if (this.pFree.length) p = this.pFree.pop()!;
@@ -539,7 +539,7 @@ export class Soldiers {
     }
     // keep soldiers out of buildings (checked per formation, only near buildings)
     const solid: { x: number; z: number; radius: number }[] = this.sim.buildings.filter((bl) => bl.alive && bl.type < BT.Wall);
-    if (this.sim.obstacles.length) solid.push(...this.sim.obstacles);
+    if (this.sim.obstacles.length) for (const o of this.sim.obstacles) if (o.radius > 0) solid.push(o);
     for (const bl of solid) {
       const Rb = bl.radius + 0.4;
       for (const f of frames) {

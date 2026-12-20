@@ -14,6 +14,14 @@ export const WAIT = 5;
 /** People to a house, houses at most, and how many are worked on at a time. */
 export const HOUSE = 50, MAX_HOUSES = 300, AT_ONCE = 3;
 
+/** What a town puts its back into: how fast people come, how fast it builds and trains, and how many troops it keeps. */
+export type Focus = 'growth' | 'even' | 'troops';
+export const FOCUS: Record<Focus, { name: string; grow: number; build: number; train: number; support: number; about: string }> = {
+  growth: { name: 'Development', grow: 1.5, build: 1.6, train: 0.5, support: 1, about: 'grows 50% and builds 60% faster, trains at half speed' },
+  even: { name: 'Balanced', grow: 1, build: 1, train: 1, support: 1, about: 'a bit of everything' },
+  troops: { name: 'Troops', grow: 0.5, build: 0.5, train: 1.8, support: 1.25, about: 'trains 80% faster and supports a quarter more battalions, but grows and builds at half speed' },
+};
+
 export const powerOf = (us: Unit[]) => { let p = 0; for (const u of us) p += u.count * UNIT_STATS[u.type].cost * (1 + u.rank * 0.15); return p; };
 export const newUnit = (type: number, full = 1): Unit => ({ type, count: Math.round(BAT_SIZE[type] * full), kills: 0, rank: 0 });
 
@@ -50,9 +58,14 @@ export class Town implements Built {
   garrison: Unit[] = [];
   /** Trained battalions waiting for an army. They defend the town meanwhile. */
   muster: Unit[] = [];
-  /** The kind of battalion being trained (-1 none), and how far along it is. */
-  drilling = -1;
+  /** The battalion being trained (its men turn up over the first half), and how far along it is. */
+  trainee: Unit | null = null;
   drill = 0;
+  /** The kinds its owner wants trained here; empty = whatever the war calls for. */
+  picks: number[] = [];
+  focus: Focus = 'even';
+  /** Battalions raised from this town and still in the field, the one in training included (kept up to date by the campaign). */
+  raised = 0;
   battle = -1;
   pop: number;
   /** Houses: whole ones plus those begun. Never goes down. */
@@ -79,15 +92,20 @@ export class Town implements Built {
   get walling() { return !this.walls && (this.pop >= WALL_POP || this.def.kind !== 'town' || this.wall > 0); }
   get most() { return this.def.kind === 'capital' ? 16000 : 8000; }
   /** New people a day. */
-  get growth() { return this.battle >= 0 ? 0 : this.pop * 0.026 * (1 - this.pop / this.most); }
+  get growth() { return this.battle >= 0 ? 0 : this.pop * 0.026 * FOCUS[this.focus].grow * (1 - this.pop / this.most); }
   get stage() { let k = 0; while (k + 1 < STAGES.length && this.pop >= STAGES[k + 1][0]) k++; return k; }
   get stageName() { return this.def.kind === 'fort' && this.stage < 2 ? 'Fort' : STAGES[this.stage][1]; }
   get income() { return this.def.income * (0.9 + this.pop / (this.def.kind === 'capital' ? 7000 : 3500)); }
   get defenders() { return this.muster.length ? [...this.garrison, ...this.muster] : this.garrison; }
   get power() { return powerOf(this.defenders) * (1.12 + this.towers * 0.035) * (1 + 0.3 * this.wall) + this.towers * 300 + 500 + this.wall * 1500; }
   get men() { let n = 0; for (const u of this.defenders) n += u.count; return Math.round(n); }
+  /** Battalions this town can keep in the field. Its garrison is its own affair. */
+  get support() { return Math.floor(((this.def.kind === 'capital' ? 9 : 4) + Math.floor(this.pop / 900)) * FOCUS[this.focus].support); }
+  get drilling() { return this.trainee ? this.trainee.type : -1; }
+  /** What still has to be built before this kind can be trained (null = nothing). */
+  lacks(type: number) { return this.can(type) ? null : WORKS.find((w) => w.type === NEEDS[type]) ?? null; }
   /** Days to train a battalion here. */
-  get drillDays() { return Math.max(2, 14000 / this.pop); }
+  get drillDays() { return Math.max(2, 14000 / this.pop) / FOCUS[this.focus].train; }
   /** The work going on now, or null. */
   get project() { const w = WORKS[Math.floor(this.works)]; return w && (this.works % 1 > 0 || this.pop >= w.pop) ? w : null; }
   get towersWanted() { return Math.max(this.def.towers, Math.min(MAX_TOWERS, Math.floor((this.pop - 1800) / 700))); }
@@ -100,10 +118,10 @@ export class Town implements Built {
     if (this.battle >= 0) return;
     this.pop += this.growth * d;
     this.homes = Math.max(this.homes, Math.min(MAX_HOUSES + AT_ONCE, this.pop / HOUSE));
-    const w = this.project;
-    if (w) { const k = Math.floor(this.works); this.works = Math.min(k + 1, this.works + d / w.days); if (this.works > k + 0.9999) this.works = k + 1; }
-    if (this.towers < this.towersWanted) { this.towerWork += d / 5; if (this.towerWork >= 1) { this.towerWork = 0; this.towers++; } } else this.towerWork = 0;
-    if (this.walling) this.wall = Math.min(1, this.wall + d / WALL_DAYS);
+    const w = this.project, b = d * FOCUS[this.focus].build;
+    if (w) { const k = Math.floor(this.works); this.works = Math.min(k + 1, this.works + b / w.days); if (this.works > k + 0.9999) this.works = k + 1; }
+    if (this.towers < this.towersWanted) { this.towerWork += b / 5; if (this.towerWork >= 1) { this.towerWork = 0; this.towers++; } } else this.towerWork = 0;
+    if (this.walling) this.wall = Math.min(1, this.wall + b / WALL_DAYS);
     for (const u of this.defenders) u.count = Math.min(BAT_SIZE[u.type], u.count + BAT_SIZE[u.type] * 0.05 * d);
     this.regrow += d;
     if (this.regrow > 14) { this.regrow = 0; if (this.garrison.length < this.def.guard) this.garrison.push(newUnit([0, 2, 1][this.garrison.length % 3], 0.4)); }
@@ -113,6 +131,7 @@ export class Town implements Built {
     this.pop *= taken ? 0.85 : 0.97;
     this.works = Math.max(1, Math.floor(this.works) - burnt);
     this.wall = Math.max(0, this.wall - holes * 0.12);
-    this.drill = 0; this.drilling = -1;
+    this.drill = 0; this.trainee = null;
+    if (taken) { this.picks = []; this.focus = 'even'; }
   }
 }

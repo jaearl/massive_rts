@@ -92,3 +92,30 @@ export function scaffoldGeo() {
   for (const s of [-1, 1]) b.box(0.66, t * 0.8, t * 0.8, O([s * 0.25, 0.68, s * 0.51], [0, 0, 0.73 * s]));
   return b.build();
 }
+
+/** Practice yard: rails round trampled ground, a row of straw men, archery butts at the far end (+z), weapon racks. */
+export function yardGeo() {
+  const b = new PartBuilder(Rig.Static), straw = 0xc2a45c;
+  for (const x of [-24, 24]) for (let z = -12; z <= 38; z += 5) {
+    b.box(0.18, 1.2, 0.18, beam([x, 0.6, z]));
+    if (z < 38) for (const y of [0.55, 1.05]) b.box(0.1, 0.12, 5, beam([x, y, z + 2.5]));
+  }
+  for (let x = -16; x <= 16; x += 4) {
+    // straw man on a post, arms out, old helmet on top
+    b.box(0.14, 1.9, 0.14, beam([x, 0.95, 9]));
+    b.cyl(0.3, 0.24, 0.95, 8, { c: straw, m: L.Thatch, uv: 0.6, pos: [x, 1.25, 9] });
+    b.box(1.5, 0.16, 0.16, { c: straw, m: L.Thatch, uv: 0.6, pos: [x, 1.5, 9] });
+    b.sphere(0.2, 8, 6, { c: 0x8d8a84, m: L.Steel, uv: 0.5, pos: [x, 1.95, 9] });
+  }
+  for (const x of [-15, -5, 5, 15]) {
+    const lean: V3 = [Math.PI / 2 - 0.2, 0, 0];
+    b.cyl(1.25, 1.25, 0.45, 16, { c: straw, m: L.Thatch, uv: 0.8, pos: [x, 1.6, 35], rot: lean });
+    [[0.95, 0xe8e0cc], [0.62, 0x35506e], [0.3, 0xa83a2c]].forEach(([r, col], i) => b.cyl(r, r, 0.04, 16, { c: col, m: L.Cloth, pos: [x, 1.6 - 0.02, 34.75 - i * 0.03], rot: lean }));
+    for (const s of [-1, 1]) b.box(0.14, 2.9, 0.14, beam([x + s * 0.9, 1.3, 35.5], [0.25, 0, 0]));
+  }
+  for (const x of [-21.5, 21.5]) for (const z of [-8, 0]) {
+    b.box(0.12, 0.12, 4, beam([x, 1.3, z])); for (const e of [-1.9, 1.9]) b.box(0.14, 1.4, 0.14, beam([x, 0.7, z + e]));
+    for (let k = -1.6; k < 1.8; k += 0.4) b.box(0.06, 2.4, 0.06, beam([x, 1.2, z + k], [0, 0, x > 0 ? -0.18 : 0.18], FRESH));
+  }
+  return b.build();
+}

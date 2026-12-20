@@ -2,7 +2,7 @@
 // update(days, battleSeconds) takes any small step, so each prototype decides how fast time runs.
 import { BT, UNIT_STATS } from '../../core/config';
 import { rng } from '../../core/terrain';
-import { BAT_SIZE, Battle, Camp, Force, GARRISON, MUSTER, Unit, rankFor, townOn } from './battle';
+import { BAT_SIZE, Battle, Camp, DRILL, Force, GARRISON, MUSTER, Unit, rankFor, townOn } from './battle';
 import { fieldTerrainSlowly } from './field';
 import { BLUE, CAPITAL, FACTION_NAMES, NEUTRAL, P2, RED, ROAD_LINES, Realm, TOWNS, TownDef } from './map';
 import { Strategist } from './strategy';
@@ -184,11 +184,41 @@ export class Campaign {
 
   // ------------------------------------------------------------------ new troops
 
-  /** What this side needs most of, going by what it has and what the enemy brings. */
+  /** Who keeps whom: every battalion belongs to the town that raised it. If that town is lost, another with room takes it on. */
+  private tally() {
+    for (const t of this.towns) t.raised = t.trainee ? 1 : 0;
+    const stray: Unit[][] = [[], []];
+    const count = (f: number, us: Unit[]) => {
+      if (f !== NEUTRAL) for (const u of us) { const t = u.home === undefined ? null : this.towns[u.home]; if (t && t.owner === f) t.raised++; else stray[f].push(u); }
+    };
+    for (const a of this.armies) count(a.faction, a.units);
+    for (const t of this.towns) count(t.owner, t.muster);
+    for (const f of [BLUE, RED]) for (const u of stray[f]) {
+      let best: Town | null = null;
+      for (const t of this.towns) if (t.owner === f && t.battle < 0 && t.raised < t.support && (!best || t.support - t.raised > best.support - best.raised)) best = t;
+      if (!best) break;
+      u.home = best.id; best.raised++;
+    }
+  }
+  /** Battalions a side has in the field, and how many its towns can support. */
+  strength(f: number) { let n = 0, most = 0; for (const a of this.armies) if (a.faction === f) n += a.units.length; for (const t of this.towns) if (t.owner === f) { n += t.muster.length + (t.trainee ? 1 : 0); most += t.support; } return { n, most }; }
+
+  /** Switch a kind of soldier on or off for a town's training (-1: back to automatic). Whoever is in training and no longer wanted goes home. */
+  choose(t: Town, type: number) {
+    if (type < 0) t.picks = [];
+    else if (t.picks.includes(type)) t.picks = t.picks.filter((q) => q !== type);
+    else if (t.can(type)) t.picks = [...t.picks, type];
+    if (t.trainee && t.picks.length && !t.picks.includes(t.trainee.type)) { this.gold[t.owner] += BAT_COST[t.trainee.type]; t.trainee = null; t.drill = 0; }
+  }
+
+  /** What to train next: the picks in equal shares, or else what this side needs most of against what the enemy brings. */
   private wanted(f: number, t: Town) {
-    const foe = [0, 0, 0, 0, 0], own = [0, 0, 0, 0, 0];
-    for (const a of this.armies) for (const u of a.units) if (a.faction !== f) foe[u.type] += u.count * UNIT_STATS[u.type].cost; else own[u.type]++;
-    for (const q of this.towns) if (q.owner === f) { for (const u of q.muster) own[u.type]++; if (q.drilling >= 0) own[q.drilling]++; }
+    const foe = [0, 0, 0, 0, 0], own = [0, 0, 0, 0, 0], mine = [0, 0, 0, 0, 0];
+    const add = (u: Unit) => { own[u.type]++; if (u.home === t.id) mine[u.type]++; };
+    for (const a of this.armies) for (const u of a.units) if (a.faction !== f) foe[u.type] += u.count * UNIT_STATS[u.type].cost; else add(u);
+    for (const q of this.towns) if (q.owner === f) { q.muster.forEach(add); if (q.trainee) add(q.trainee); }
+    const picks = t.picks.filter((ty) => t.can(ty));
+    if (picks.length) return picks.reduce((x, y) => (mine[y] < mine[x] ? y : x));
     const tot = foe.reduce((x, y) => x + y, 0) || 1, s = foe.map((x) => x / tot);
     const want = [0.5 + s[3] * 3, 0.6 + s[0] * 2, 0.6 + s[1], 0.4 + s[2], 0.08];
     let best = 0, bs = -1;
@@ -207,14 +237,17 @@ export class Campaign {
       if (f === BLUE) this.say('muster', `${a.name} takes command of a new army at ${t.name}: ${a.units.length} battalions`, t.x, t.z);
     }
     if (!here && t.muster.length >= FORM) this.reinforce(t);
-    if (t.drilling < 0) {
-      if (t.muster.length >= WAIT) return;
+    if (!t.trainee) {
+      if (t.muster.length >= WAIT || t.raised >= t.support) return;
       const ty = this.wanted(f, t);
       if (this.gold[f] < BAT_COST[ty]) return;
-      this.gold[f] -= BAT_COST[ty]; t.drilling = ty; t.drill = 0;
+      this.gold[f] -= BAT_COST[ty]; t.drill = 0; t.raised++;
+      t.trainee = { ...newUnit(ty), count: 0, home: t.id };
     }
+    const u = t.trainee;
     t.drill += d / t.drillDays;
-    if (t.drill >= 1) { t.muster.push(newUnit(t.drilling)); t.drilling = -1; t.drill = 0; }
+    u.count = BAT_SIZE[u.type] * Math.min(1, 0.06 + t.drill / 0.5);
+    if (t.drill >= 1) { u.count = BAT_SIZE[u.type]; t.muster.push(u); t.trainee = null; t.drill = 0; }
   }
   /** Two armies standing together become one (b joins a). */
   merge(a: Army, b: Army) {
@@ -284,6 +317,7 @@ export class Campaign {
   private tick(d: number) {
     this.day += d;
     for (const f of [BLUE, RED]) this.gold[f] = Math.max(0, this.gold[f] + this.income(f) * d);
+    this.tally();
     for (const t of this.towns) {
       const was = t.walls, busy = t.walling, st = t.stage;
       t.grow(d);
@@ -420,7 +454,7 @@ export class Campaign {
   /** Armies camped at a town. */
   resting(t: Town) { return this.armies.filter((a) => a.faction === t.owner && a.state === 'idle' && Math.hypot(a.x - t.x, a.z - t.z) < 24); }
   /** Everybody under arms by a town, apart from its garrison. */
-  camps(t: Town): Camp[] { return [{ id: MUSTER, units: t.muster }, ...this.resting(t)]; }
+  camps(t: Town): Camp[] { return [...(t.owner === NEUTRAL ? [] : [{ id: DRILL, units: t.trainee ? [t.trainee] : [] }]), { id: MUSTER, units: t.muster }, ...this.resting(t)]; }
   /** Which way the main road leaves a town. */
   roadFrom(t: Town): P2 {
     for (const l of ROAD_LINES) for (const [a, b] of [[l[0], l[4]], [l[l.length - 1], l[l.length - 5]]]) {
